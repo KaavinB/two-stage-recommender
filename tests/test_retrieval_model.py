@@ -1,5 +1,6 @@
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import mlflow
@@ -557,3 +558,21 @@ def test_sweep_logs_each_variant_and_exports_the_best(fixture_data, tmp_path):
     assert (output_dir / "best_checkpoint.pt").read_bytes() == (
         output_dir / "runs" / result["best_run"] / "best_checkpoint.pt"
     ).read_bytes()
+
+
+def test_search_index_is_safe_from_worker_threads_on_large_catalog():
+    rng = np.random.default_rng(7)
+    item_vecs = unit_rows(rng, 20_000, 32)
+    query = unit_rows(rng, 1, 32)
+    index = build_flat_index(item_vecs)
+    expected_scores, expected_items = search_index(index, query, k=10)
+
+    def run_query(_: int) -> tuple[np.ndarray, np.ndarray]:
+        return search_index(index, query, k=10)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(run_query, range(8)))
+
+    for scores, items in results:
+        np.testing.assert_array_equal(items, expected_items)
+        np.testing.assert_allclose(scores, expected_scores)

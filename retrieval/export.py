@@ -27,9 +27,15 @@ from evaluation.metrics import evaluate_recommendations
 from retrieval.dataset import load_item_catalog, load_user_ages, pad_histories
 from retrieval.model import TwoTowerModel, UserTower, load_checkpoint, save_user_tower_artifact
 
-if sys.platform == "darwin":
-    # See retrieval/__init__.py: a multi-threaded FAISS OpenMP pool crashes next to PyTorch's.
-    faiss.omp_set_num_threads(1)
+
+def _pin_faiss_threads() -> None:
+    if sys.platform == "darwin":
+        # OpenMP's nthreads ICV is thread-local: every thread calling FAISS on macOS must pin
+        # itself to one thread so FAISS never spawns OpenMP workers inside PyTorch's libomp.
+        faiss.omp_set_num_threads(1)
+
+
+_pin_faiss_threads()
 
 NDCG_K = 10
 MISSING_AGE_BUCKET = 0
@@ -113,6 +119,7 @@ def _check_vectors(vecs: np.ndarray, name: str) -> np.ndarray:
 
 def build_flat_index(item_vecs: np.ndarray) -> faiss.IndexFlatIP:
     """Exact inner-product index; FAISS row ``r`` is ``item_idx = r + 1``."""
+    _pin_faiss_threads()
     vecs = _check_vectors(item_vecs, "item_vecs")
     index = faiss.IndexFlatIP(vecs.shape[1])
     index.add(vecs)
@@ -123,6 +130,7 @@ def build_hnsw_index(
     item_vecs: np.ndarray, m: int = 32, ef_construction: int = 100, ef_search: int = 64
 ) -> faiss.IndexHNSWFlat:
     """Approximate inner-product HNSW graph index over the same rows as ``build_flat_index``."""
+    _pin_faiss_threads()
     vecs = _check_vectors(item_vecs, "item_vecs")
     index = faiss.IndexHNSWFlat(vecs.shape[1], m, faiss.METRIC_INNER_PRODUCT)
     index.hnsw.efConstruction = ef_construction
@@ -145,6 +153,7 @@ def search_index(
     """
     if k < 1:
         raise ValueError(f"k must be positive, got {k}")
+    _pin_faiss_threads()
     scores, rows = index.search(np.ascontiguousarray(user_vecs, dtype=np.float32), k)
     return scores.astype(np.float32, copy=False), faiss_rows_to_item_idxs(rows)
 
@@ -328,6 +337,7 @@ def _timed(build: Callable[[], faiss.Index]) -> tuple[faiss.Index, float]:
 
 
 def _single_query_latencies_ms(index: faiss.Index, queries: np.ndarray, k: int) -> np.ndarray:
+    _pin_faiss_threads()
     latencies = np.empty(len(queries))
     for row in range(len(queries)):
         start = time.perf_counter()
