@@ -229,9 +229,3 @@ make load-test      # Locust: 50 concurrent users
 make docker-build
 make docker-run
 ```
-
-## Resume Bullets (Measured Numbers)
-
-- Built a two-stage recommender on 31.8M H&M transactions (1.37M customers, 105K products) with a recency-weighted PyTorch two-tower retriever, 28-day co-purchase graph, and XGBoost ranker, raising held-out test NDCG@10 (`0.0483`) by **233.2%** over recent popularity (`0.0145`), **355.7%** over Spark MLlib ALS (`0.0106`), and **31.3%** over repeat purchases + popularity (`0.0368`) across `68,984` buyers.
-- Engineered a leakage-free PySpark pipeline with time-based splits and **26** bit-for-bit shared training/serving features; trained two-tower retrieval with in-batch negatives, logQ correction (+125% Recall@100), and recency weighting (`0.0535` val Recall@100), lifting 4-source blended candidate recall to **0.1349** and final test Recall@100 to **0.1374**.
-- Served real-time recommendations over all 1.37M customers and 105K products through FastAPI, a 606 MB CSR feature store, and FAISS `IndexFlatIP` (`3.56 ms` p95 in-process) at **9 ms p95** local (`158 req/s`) and **16 ms p95** in Docker (`156 req/s`, `0%` errors under **50** concurrent Locust users), with **17** MLflow-tracked runs and **271** tests passing in GitHub Actions CI.
