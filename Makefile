@@ -22,7 +22,7 @@ IMAGE ?= recommender-serving
 
 .PHONY: lint test prepare prepare-sample examples features baselines train-retrieval \
 	sweep-retrieval export-retrieval candidates ranker-features train-ranker eval-test \
-	bundle-serving serve benchmark load-test docker-build docker-run
+	bundle-serving serve benchmark load-test charts docker-build docker-run
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -100,6 +100,9 @@ load-test:
 	LOCUST_CUSTOMER_IDS_FILE=$(SERVING_DIR)/test_customer_ids.txt $(PYTHON) -m locust \
 		-f serving/locustfile.py --host http://localhost:$(PORT) --headless \
 		-u $(USERS) -r $(SPAWN_RATE) -t $(DURATION) --csv $(RESULTS_DIR)/locust
+
+charts:
+	$(PYTHON) -m evaluation.charts --summary-json docs/results_summary.json --output-dir docs
 
 docker-build:
 	docker build -f serving/Dockerfile -t $(IMAGE) .

@@ -1,0 +1,79 @@
+{
+  "test_ndcg_at_10": {
+    "values": {
+      "Two-tower retrieval (v2)": 0.008613,
+      "Spark MLlib ALS": 0.010600,
+      "Recent popularity (7d)": 0.014500,
+      "Repeat + popularity": 0.036800,
+      "v1 Two-stage ranker (23 feat)": 0.043715,
+      "v2 Two-stage ranker (26 feat)": 0.048307
+    },
+    "highlight": [
+      "v1 Two-stage ranker (23 feat)",
+      "v2 Two-stage ranker (26 feat)"
+    ],
+    "lift_reference": "Repeat + popularity"
+  },
+  "val_recall_at_100": {
+    "values": {
+      "Two-tower (no logQ)": 0.022077,
+      "Two-tower (dim=64, logQ)": 0.049680,
+      "Two-tower (dim=128, logQ)": 0.052074,
+      "Two-tower v2 (recency + hl=60d)": 0.053528,
+      "Spark MLlib ALS": 0.057000,
+      "Recent popularity (7d)": 0.098900,
+      "v1 Blended candidates (3 src)": 0.110115,
+      "Repeat + popularity": 0.125000,
+      "v2 Blended candidates (4 src)": 0.129479,
+      "v2 Final ranker (Recall@100)": 0.130156
+    },
+    "highlight": [
+      "v2 Blended candidates (4 src)",
+      "v2 Final ranker (Recall@100)"
+    ]
+  },
+  "step_latency": {
+    "lookup_history": {
+      "p50_ms": 0.006,
+      "p95_ms": 0.008
+    },
+    "user_tower": {
+      "p50_ms": 0.118,
+      "p95_ms": 0.174
+    },
+    "faiss_search": {
+      "p50_ms": 0.868,
+      "p95_ms": 0.998
+    },
+    "blend_candidates": {
+      "p50_ms": 0.157,
+      "p95_ms": 0.192
+    },
+    "build_features": {
+      "p50_ms": 0.181,
+      "p95_ms": 0.200
+    },
+    "rank_and_sort": {
+      "p50_ms": 1.868,
+      "p95_ms": 2.061
+    },
+    "total": {
+      "p50_ms": 3.222,
+      "p95_ms": 3.555
+    }
+  },
+  "http_latency": {
+    "Local Uvicorn (50 users)": {
+      "p50_ms": 5.0,
+      "p95_ms": 9.0,
+      "p99_ms": 14.0,
+      "requests_per_s": 157.69
+    },
+    "Docker Linux (50 users)": {
+      "p50_ms": 8.0,
+      "p95_ms": 16.0,
+      "p99_ms": 27.0,
+      "requests_per_s": 156.08
+    }
+  }
+}
