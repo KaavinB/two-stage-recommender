@@ -1,0 +1,472 @@
+import csv
+import json
+import re
+import shutil
+import subprocess
+from collections import Counter
+
+import pyarrow.parquet as pq
+import pytest
+
+# On macOS PyTorch's OpenMP runtime must load before XGBoost's (see retrieval/__init__.py).
+import torch  # noqa: F401
+import xgboost as xgb
+from fastapi.testclient import TestClient
+
+from evaluation.baselines import load_ground_truth, load_user_histories
+from evaluation.export_game_data import (
+    AI_DISCOVERY,
+    AI_REPEAT,
+    HARD,
+    RoundDraft,
+    age_label,
+    choose_distractors,
+    export_game_data,
+    price_display,
+    select_rounds,
+)
+from ranking.candidates import generate_candidates_for_week
+from ranking.features import load_ranker_split, run_ranker_features
+from ranking.ranker import RANKER_FILE, xgboost_threads
+from retrieval.train import TrainConfig, train_retrieval
+from serving.app import DEMO_PAGE, SITE_DIR, create_app
+
+RETRIEVAL_CONFIG = TrainConfig(dim=8, batch_size=32, epochs=1, device="cpu")
+N_ROUNDS = 8
+SEED = 7
+RESULTS_SUMMARY = {"test_ndcg_at_10": {"values": {"v2 Two-stage ranker": 0.0483}}}
+ROUND_KEYS = {
+    "round_id",
+    "shopper",
+    "history",
+    "test_week_items",
+    "pool_size",
+    "purchases_in_pool",
+    "curation",
+    "candidates",
+}
+SHOPPER_KEYS = {
+    "label",
+    "age_label",
+    "purchases_365d",
+    "purchases_28d",
+    "days_since_last",
+    "online_share_pct",
+}
+ARTICLE_KEYS = {
+    "article_id",
+    "prod_name",
+    "product_type_name",
+    "colour_group_name",
+    "graphical_appearance_name",
+    "department_name",
+    "index_group_name",
+    "detail_desc",
+    "price_display",
+}
+CANDIDATE_KEYS = ARTICLE_KEYS | {
+    "is_purchased",
+    "xgb_score",
+    "xgb_rank_overall",
+    "xgb_rank_in_round",
+    "pop_rank_overall",
+    "pop_rank_in_round",
+    "sources",
+    "signals",
+}
+SIGNAL_KEYS = {
+    "tt_rank",
+    "tt_score",
+    "co_rank",
+    "co_score",
+    "item_cnt_7d",
+    "item_trend_7d_28d",
+    "ci_buy_cnt",
+    "ci_same_product_code_cnt",
+    "ci_same_product_type_cnt",
+    "ci_same_colour_group_cnt",
+}
+META_KEYS = {
+    "test_window",
+    "n_rounds",
+    "ai_round_accuracy",
+    "pop_round_accuracy",
+    "catalog_size",
+    "test_shoppers",
+    "mean_pool_size",
+    "ranker_features",
+    "seed",
+    "curation",
+}
+
+
+@pytest.fixture(scope="module")
+def game_inputs(spark, fixture_data, tmp_path_factory):
+    """The fixture test week run through a tiny retrieval model, blended candidates, ranker
+    features and a small ranker fitted on those features."""
+    root = tmp_path_factory.mktemp("game")
+    train_retrieval(fixture_data.data_dir, root / "retrieval", RETRIEVAL_CONFIG, tracking_uri=None)
+    generate_candidates_for_week(
+        fixture_data.data_dir,
+        root / "retrieval",
+        "test",
+        output_dir=root / "candidates",
+        two_tower_k=20,
+    )
+    run_ranker_features(
+        spark, fixture_data.data_dir, ["test"], root / "candidates", root / "features"
+    )
+    split = load_ranker_split(root / "features", ["test"])
+    with xgboost_threads(None) as n_jobs:
+        ranker = xgb.XGBRanker(n_estimators=10, max_depth=3, random_state=0, n_jobs=n_jobs)
+        ranker.fit(split.X, split.y, qid=split.qid)
+    ranker.get_booster().feature_names = list(split.feature_names)
+    (root / "ranking").mkdir()
+    ranker.save_model(root / "ranking" / RANKER_FILE)
+    summary = root / "results_summary.json"
+    summary.write_text(json.dumps(RESULTS_SUMMARY))
+    return {
+        "data_dir": fixture_data.data_dir,
+        "feature_dir": root / "features",
+        "model_dir": root / "ranking",
+        "summary": summary,
+    }
+
+
+def export(game_inputs, output):
+    return export_game_data(
+        game_inputs["data_dir"],
+        game_inputs["feature_dir"],
+        game_inputs["model_dir"],
+        output,
+        n_rounds=N_ROUNDS,
+        seed=SEED,
+        results_summary=game_inputs["summary"],
+    )
+
+
+@pytest.fixture(scope="module")
+def game_file(game_inputs, tmp_path_factory):
+    output = tmp_path_factory.mktemp("site") / "game_data.json"
+    export(game_inputs, output)
+    return output
+
+
+@pytest.fixture(scope="module")
+def game(game_file):
+    return json.loads(game_file.read_text())
+
+
+@pytest.fixture(scope="module")
+def rounds(game):
+    assert game["rounds"], "the fixture test week must yield at least one round"
+    return game["rounds"]
+
+
+def purchased(game_round):
+    return next(card for card in game_round["candidates"] if card["is_purchased"])
+
+
+def test_export_holds_exactly_the_documented_fields(game, rounds):
+    cards = [card for game_round in rounds for card in game_round["candidates"]]
+    history = [item for game_round in rounds for item in game_round["history"]]
+
+    assert set(game) == {"meta", "benchmarks", "rounds"}
+    assert set(game["meta"]) == META_KEYS
+    assert {frozenset(game_round) for game_round in rounds} == {frozenset(ROUND_KEYS)}
+    assert {frozenset(game_round["shopper"]) for game_round in rounds} == {frozenset(SHOPPER_KEYS)}
+    assert {frozenset(item) for item in history} == {frozenset(ARTICLE_KEYS)}
+    assert {frozenset(card) for card in cards} == {frozenset(CANDIDATE_KEYS)}
+    assert {frozenset(card["signals"]) for card in cards} == {frozenset(SIGNAL_KEYS)}
+    assert {source for card in cards for source in card["sources"]} <= {
+        "two_tower",
+        "copurchase",
+        "repeat",
+        "popular",
+    }
+    assert all(card["sources"] for card in cards)
+
+
+def test_every_round_offers_one_purchase_and_three_distinct_distractors(rounds):
+    flags = [sorted(card["is_purchased"] for card in r["candidates"]) for r in rounds]
+    distinct = [len({card["article_id"] for card in r["candidates"]}) for r in rounds]
+
+    assert flags == [[False, False, False, True]] * len(rounds)
+    assert distinct == [4] * len(rounds)
+
+
+def week_purchases_by_shown_history(data_paths):
+    """Test-week article ids bought by the shoppers whose newest six distinct past items are
+    each key, which is all a round reveals about its shopper."""
+    snapshot = data_paths.snapshot("test")
+    items = pq.read_table(data_paths.items, columns=["item_idx", "article_id"]).to_pylist()
+    article_id = {row["item_idx"]: row["article_id"] for row in items}
+    histories = load_user_histories(snapshot, "hist")
+    bought_by_history = {}
+    for customer, bought in load_ground_truth(snapshot).items():
+        newest = list(dict.fromkeys(histories.get(customer, [])))[:6]
+        key = tuple(article_id[item] for item in newest)
+        bought_by_history.setdefault(key, set()).update(article_id[item] for item in bought)
+    return bought_by_history
+
+
+def test_purchase_was_bought_that_week_and_distractors_were_not(rounds, fixture_data):
+    bought_by_history = week_purchases_by_shown_history(fixture_data)
+
+    outcomes = [
+        (
+            purchased(r)["article_id"] in bought,
+            any(
+                card["article_id"] in bought for card in r["candidates"] if not card["is_purchased"]
+            ),
+        )
+        for r in rounds
+        for bought in [bought_by_history[tuple(item["article_id"] for item in r["history"])]]
+    ]
+
+    assert outcomes == [(True, False)] * len(rounds)
+
+
+def test_no_customer_id_leaves_the_pipeline(game_file, rounds, fixture_data):
+    text = game_file.read_text()
+    customer_ids = pq.read_table(fixture_data.users, columns=["customer_id"])
+
+    leaked = [cid for cid in customer_ids.column("customer_id").to_pylist() if cid in text]
+
+    assert leaked == []
+    assert [r["shopper"]["label"] for r in rounds] == [
+        f"Shopper #{101 + i}" for i in range(len(rounds))
+    ]
+
+
+def test_article_ids_keep_their_leading_zeros(rounds, fixture_data):
+    with fixture_data.raw_articles.open(newline="") as handle:
+        catalogue = {row["article_id"] for row in csv.DictReader(handle)}
+
+    exported = {item["article_id"] for r in rounds for item in [*r["history"], *r["candidates"]]}
+
+    assert exported <= catalogue
+    assert any(article.startswith("0") for article in exported)
+
+
+def test_history_shows_four_to_six_named_past_purchases(rounds):
+    assert {len(r["history"]) for r in rounds} <= {4, 5, 6}
+    assert all(item["prod_name"] for r in rounds for item in r["history"])
+
+
+def test_in_round_ranks_follow_ranker_scores_and_weekly_sales(rounds):
+    by_ranker = [sorted(r["candidates"], key=lambda card: card["xgb_rank_overall"]) for r in rounds]
+    by_sales = [sorted(r["candidates"], key=lambda card: card["pop_rank_in_round"]) for r in rounds]
+    scores = [[card["xgb_score"] for card in cards] for cards in by_ranker]
+    sales = [[card["signals"]["item_cnt_7d"] for card in cards] for cards in by_sales]
+
+    assert [[card["xgb_rank_in_round"] for card in cards] for cards in by_ranker] == [
+        [1, 2, 3, 4]
+    ] * len(rounds)
+    assert [card["pop_rank_in_round"] for cards in by_sales for card in cards] == [
+        1,
+        2,
+        3,
+        4,
+    ] * len(rounds)
+    assert scores == [sorted(values, reverse=True) for values in scores]
+    assert sales == [sorted(values, reverse=True) for values in sales]
+    assert all(
+        1 <= card["xgb_rank_overall"] <= r["pool_size"] for r in rounds for card in r["candidates"]
+    )
+
+
+def test_accuracies_are_the_share_of_rounds_each_baseline_gets_right(game, rounds):
+    cards = [purchased(game_round) for game_round in rounds]
+    ai_hits = sum(card["xgb_rank_in_round"] == 1 for card in cards)
+    pop_hits = sum(card["pop_rank_in_round"] == 1 for card in cards)
+
+    assert game["meta"]["n_rounds"] == len(rounds)
+    assert game["meta"]["ai_round_accuracy"] == pytest.approx(ai_hits / len(rounds), abs=1e-4)
+    assert game["meta"]["pop_round_accuracy"] == pytest.approx(pop_hits / len(rounds), abs=1e-4)
+    assert 0 <= game["meta"]["ai_round_accuracy"] <= 1
+    assert 0 <= game["meta"]["pop_round_accuracy"] <= 1
+
+
+def test_curation_label_matches_how_the_ranker_did(rounds):
+    outcomes = {
+        (
+            r["curation"],
+            purchased(r)["xgb_rank_in_round"] == 1,
+            purchased(r)["signals"]["ci_buy_cnt"] > 0,
+        )
+        for r in rounds
+    }
+
+    assert outcomes <= {
+        (AI_DISCOVERY, True, False),
+        (AI_REPEAT, True, True),
+        (HARD, False, False),
+        (HARD, False, True),
+    }
+
+
+def test_results_summary_is_embedded_as_benchmarks(game):
+    assert game["benchmarks"] == RESULTS_SUMMARY
+
+
+def test_same_seed_exports_the_same_file(game_inputs, game_file, tmp_path):
+    again = tmp_path / "game_data.json"
+
+    export(game_inputs, again)
+
+    assert again.read_text() == game_file.read_text()
+
+
+def draft(customer, curation):
+    return RoundDraft(customer, customer, (), curation)
+
+
+def test_rounds_are_stratified_by_outcome_when_every_kind_is_plentiful():
+    drafts = [
+        draft(i, curation)
+        for i, curation in enumerate([HARD] * 10 + [AI_REPEAT] * 10 + [AI_DISCOVERY] * 10)
+    ]
+
+    chosen = select_rounds(drafts, 20)
+
+    assert Counter(d.curation for d in chosen) == {AI_DISCOVERY: 8, AI_REPEAT: 5, HARD: 7}
+
+
+def test_a_scarce_outcome_is_filled_with_the_earliest_passed_over_rounds():
+    drafts = [draft(0, AI_REPEAT)] + [draft(i, HARD) for i in range(1, 11)]
+
+    chosen = select_rounds(drafts, 8)
+
+    assert [d.customer_idx for d in chosen] == [0, 1, 2, 3, 4, 5, 6, 7]
+
+
+def test_too_few_drafts_are_all_kept():
+    drafts = [draft(0, HARD), draft(1, AI_DISCOVERY)]
+
+    assert select_rounds(drafts, 8) == drafts
+
+
+@pytest.mark.parametrize(
+    ("sources", "expected"),
+    [
+        ({10: {"popular"}, 11: {"repeat"}, 12: {"two_tower"}, 13: {"popular"}}, [12, 10, 11]),
+        ({10: {"repeat"}, 11: {"repeat"}, 12: {"copurchase"}, 13: {"repeat"}}, [12, 10, 11]),
+        ({10: {"popular"}, 11: {"popular"}, 12: {"popular"}}, [10, 11, 12]),
+    ],
+    ids=["one-per-source", "no-popular", "popular-only"],
+)
+def test_distractors_prefer_retrieval_then_popular_then_best_ranked(sources, expected):
+    chosen = choose_distractors(sorted(sources), lambda row, source: source in sources[row])
+
+    assert chosen == expected
+
+
+@pytest.mark.parametrize(
+    ("bucket", "label"),
+    [(0, "Age unspecified"), (1, "Under 20"), (3, "25–29"), (6, "50–59"), (7, "60+")],
+)
+def test_age_buckets_read_as_ranges(bucket, label):
+    assert age_label(bucket) == label
+
+
+@pytest.mark.parametrize(
+    ("mean_price", "shown"),
+    [(0.050830508474576264, "$29.99"), (0.03049152542372881, "$17.99"), (None, None)],
+)
+def test_kaggle_prices_are_scaled_back_to_retail(mean_price, shown):
+    assert price_display(mean_price) == shown
+
+
+@pytest.fixture(scope="module")
+def site_client():
+    """The app without its lifespan, so no model bundle loads: site files need none."""
+    return TestClient(create_app(site_dir=SITE_DIR))
+
+
+def test_home_page_is_the_game(site_client):
+    response = site_client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "NEXT WEEK'S BAG" in response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "media_type"),
+    [
+        ("/styles.css", "text/css"),
+        ("/garments.js", "text/javascript"),
+        ("/app.js", "text/javascript"),
+        ("/favicon.svg", "image/svg+xml"),
+        ("/game_data.json", "application/json"),
+        ("/fonts/archivo-latin.woff2", "font/woff2"),
+    ],
+)
+def test_site_files_are_served_with_their_media_type(site_client, path, media_type):
+    response = site_client.get(path)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith(media_type)
+
+
+def test_home_page_falls_back_to_the_demo_without_a_site(tmp_path):
+    client = TestClient(create_app(site_dir=tmp_path / "missing"))
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.text == DEMO_PAGE.read_text(encoding="utf-8")
+
+
+def test_only_site_file_types_are_served(tmp_path):
+    for name, text in [("index.html", "<p>site</p>"), ("app.js", "1;"), ("secrets.py", "x=1")]:
+        (tmp_path / name).write_text(text)
+    client = TestClient(create_app(site_dir=tmp_path))
+
+    statuses = {path: client.get(path).status_code for path in ["/app.js", "/secrets.py", "/x.js"]}
+
+    assert statuses == {"/app.js": 200, "/secrets.py": 404, "/x.js": 404}
+
+
+def test_stylesheet_loads_only_local_files():
+    css = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+
+    urls = re.findall(r'url\("?([^")]+)', css)
+
+    assert urls
+    assert [url for url in urls if "//" in url] == []
+
+
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize("script", ["garments.js", "app.js"])
+def test_site_scripts_parse(script):
+    subprocess.run([NODE, "--check", str(SITE_DIR / script)], check=True)
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_two_drawings_never_share_an_svg_id():
+    program = """
+    require(process.argv[1]);
+    const article = {
+      product_type_name: "Trousers", colour_group_name: "Black", graphical_appearance_name: "Check"
+    };
+    const ids = [1, 2].map((uid) =>
+      [...globalThis.NWBGarments.render(article, uid).matchAll(/ id="([^"]+)"/g)].map((m) => m[1])
+    );
+    console.log(JSON.stringify(ids));
+    """
+    result = subprocess.run(
+        [NODE, "-e", program, str(SITE_DIR / "garments.js")],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    first, second = json.loads(result.stdout)
+
+    assert first and second
+    assert set(first).isdisjoint(second)

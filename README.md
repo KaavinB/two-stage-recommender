@@ -1,6 +1,8 @@
 # Two-Stage Product Recommender (H&M Fashion)
 
-A two-stage product recommendation system trained and evaluated on **31.8 million** real purchases from the [H&M Personalized Fashion Recommendations](https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data) dataset (`1,371,980` customers, `105,542` products), with leakage-free PySpark pipelines, a recency-weighted PyTorch two-tower retriever indexed in FAISS, a 28-day item–item co-purchase graph, an XGBoost ranker over 26 shared features, MLflow experiment tracking & model registry, a FastAPI service with an interactive demo UI, verified Docker container serving, and GitHub Actions CI.
+**[Play the interactive game: Next Week's Bag](https://kaavinb.github.io/two-stage-recommender/)** — guess what real held-out H&M test-week shoppers bought next and compare your picks against the v2 two-stage recommender.
+
+A two-stage product recommendation system trained and evaluated on **31.8 million** real purchases from the [H&M Personalized Fashion Recommendations](https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data) dataset (`1,371,980` customers, `105,542` products), with leakage-free PySpark pipelines, a recency-weighted PyTorch two-tower retriever indexed in FAISS, a 28-day item–item co-purchase graph, an XGBoost ranker over 26 shared features, MLflow experiment tracking & model registry, a FastAPI service with an interactive game & live API explorer, verified Docker container serving, and GitHub Actions CI.
 
 ![Offline ranking and retrieval results](docs/results_comparison.png)
 
@@ -147,7 +149,7 @@ For a weekly purchase horizon on daily-updated histories, many retail teams prec
 | Co-purchase & Ranking | Spark damped-cosine co-purchase CSR graph, XGBoost (`XGBRanker`, `rank:ndcg`, `hist`) |
 | Experiment tracking | MLflow (SQLite backend + Model Registry, `17` tracked runs) |
 | Serving & load testing | FastAPI + built-in demo UI (`GET /`), Uvicorn, Docker (`python:3.11-slim`), Locust |
-| Tests & CI | pytest (`271` tests on checked-in fixtures), ruff, GitHub Actions |
+| Tests & CI | pytest (`309` tests on checked-in fixtures), ruff, GitHub Actions |
 
 ```text
 .

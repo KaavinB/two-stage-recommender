@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Next Week's Bag</title>
+  <meta name="description" content="Guess what real H&amp;M shoppers bought in a week the model never saw, then see how a two-stage recommender ranked the same four pieces.">
+  <meta name="theme-color" content="#FFFFFF">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="garments.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to the game</a>
+
+  <header class="masthead">
+    <div class="brand">
+      <p class="brand-mark">NEXT WEEK'S BAG</p>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" id="tab-play" aria-controls="view-play" aria-selected="true">Play</button>
+      <button type="button" role="tab" id="tab-model" aria-controls="view-model" aria-selected="false" tabindex="-1">How it works</button>
+    </div>
+    <dl class="scoreboard" id="scoreboard" aria-label="Score this deal">
+      <div class="score-you"><dt>You</dt><dd id="score-you" class="mono">0</dd></div>
+      <div class="score-ai"><dt>AI</dt><dd id="score-ai" class="mono">0</dd></div>
+    </dl>
+  </header>
+
+  <main id="main">
+    <section class="play" id="view-play" role="tabpanel" aria-labelledby="tab-play">
+      <aside class="dossier" id="dossier" aria-label="The shopper"></aside>
+      <div class="stage" id="stage">
+        <noscript>
+          <div class="message">
+            <h1 class="question">The fitting room needs JavaScript.</h1>
+            <p>The game deals shoppers and draws every garment in the browser. Turn JavaScript on and reload.</p>
+          </div>
+        </noscript>
+      </div>
+    </section>
+
+    <section class="model" id="view-model" role="tabpanel" aria-labelledby="tab-model" hidden>
+      <div class="model-intro">
+        <h1>What you are playing against</h1>
+        <p class="lede">Each round, a two-stage recommender trained on 31.8 million H&amp;M purchases makes the same guess you do. It was built and tuned on the weeks before Sept 16, 2020, so every shopper in the game is someone it never saw buy anything that week.</p>
+      </div>
+
+      <section class="model-row" aria-labelledby="stages-title">
+        <h2 id="stages-title">Two stages, in plain terms</h2>
+        <div class="model-body">
+          <p>Scoring all 105,542 articles for every shopper with a heavy model would be slow, so the work is split.</p>
+          <dl class="stages">
+            <div>
+              <dt>Stage one: shortlist</dt>
+              <dd>Four cheap sources each nominate pieces, and their union becomes a shortlist of roughly 155. <strong>Two-Tower</strong> turns the shopper's history into a vector and finds the 100 nearest articles. <strong>Co-Purchase</strong> adds up to 40 pieces other customers bought alongside theirs in the last four weeks. <strong>Repeat</strong> adds whatever they bought in those four weeks. <strong>Popular</strong> adds last week's 30 best sellers.</dd>
+            </div>
+            <div>
+              <dt>Stage two: rank</dt>
+              <dd>An XGBoost ranker reads 26 numbers for every shortlisted piece (how close the two-tower match is, how fast it is selling, whether the shopper bought it or the same style before, their age band, how often they shop) and sorts the shortlist. The top of that list is the recommendation, and the top of the four in a round is the AI's pick.</dd>
+            </div>
+            <div>
+              <dt>The baseline it has to beat</dt>
+              <dd>The popularity pick is simply whichever of the four sold most in the seven days before the test week. Recommending best sellers to everyone is hard to beat in fashion, which is why it is on the scoreboard.</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="model-row" aria-labelledby="results-title">
+        <h2 id="results-title">Measured results</h2>
+        <div class="model-body">
+          <div id="benchmarks"><p class="muted">Loading the measured numbers…</p></div>
+          <figure class="chart">
+            <img src="results_comparison.png" alt="Bar charts of test-week NDCG@10 and validation Recall@100 for each method; the v2 two-stage ranker scores highest on both." loading="lazy" width="2600" height="1120">
+            <figcaption>Ranking quality on the held-out week and retrieval recall on the validation week, from <code>docs/results_summary.json</code>.</figcaption>
+          </figure>
+          <figure class="chart">
+            <img src="latency_breakdown.png" alt="Per-step serving latency and HTTP load-test latency; one in-process request takes about 3 milliseconds at the median." loading="lazy" width="2600" height="1040">
+            <figcaption>Where the milliseconds go in one request, and what 50 simulated users see over HTTP.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="model-row" aria-labelledby="deck-title">
+        <h2 id="deck-title">How the rounds were dealt</h2>
+        <div class="model-body" id="deck-notes"><p class="muted">Loading the deck…</p></div>
+      </section>
+
+      <section class="model-row" aria-labelledby="api-title">
+        <h2 id="api-title">Live API</h2>
+        <div class="model-body">
+          <p id="api-status" class="api-status">Checking for a recommender behind this page…</p>
+
+          <div id="api-live" hidden>
+            <div id="api-chips"></div>
+            <form id="api-form" class="api-form">
+              <div class="field field-id">
+                <label for="customer-id">Customer id</label>
+                <input id="customer-id" name="customer-id" type="text" autocomplete="off" spellcheck="false" placeholder="Paste an id or pick a sample above" required>
+              </div>
+              <div class="field">
+                <label for="k">Pieces</label>
+                <select id="k" name="k">
+                  <option value="5">5</option>
+                  <option value="10" selected>10</option>
+                  <option value="20">20</option>
+                </select>
+              </div>
+              <button type="submit" class="button-primary">Recommend</button>
+            </form>
+            <div id="api-result" class="api-result" aria-live="polite"></div>
+          </div>
+
+          <div id="api-offline" hidden>
+            <p>This copy of the page is static, so there is no model to ask. The same page runs with the live API from the repository once the data and models are built (the README walks through it):</p>
+            <pre class="snippet"><code>make bundle-serving
+make docker-build
+make docker-run
+# then open localhost:8000</code></pre>
+          </div>
+
+          <div class="table-wrap">
+            <table class="endpoints">
+              <caption>Endpoints the explorer calls</caption>
+              <thead><tr><th scope="col">Request</th><th scope="col">Returns</th></tr></thead>
+              <tbody>
+                <tr><td><code>GET /health</code></td><td><code>{"status": "ok"}</code> when the model bundle has loaded</td></tr>
+                <tr><td><code>GET /customers/sample?limit=12</code></td><td>Known customer ids with and without a purchase history</td></tr>
+                <tr><td><code>GET /recommend/{customer_id}?k=10&amp;include_timings=true</code></td><td>The top <code>k</code> article ids, whether they were ranked or fell back to best sellers, and milliseconds per step</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="colophon">
+    <p>Shopper data from <a href="https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data">H&amp;M Personalized Fashion Recommendations</a> on Kaggle, used for non-commercial research under the competition's data terms. Independent project, not affiliated with H&amp;M.</p>
+    <p class="colophon-links">
+      <a href="https://github.com/KaavinB/two-stage-recommender">Source on GitHub</a>
+      <span>Set in Archivo and IBM Plex Mono (<a href="fonts/OFL-Archivo.txt">Archivo licence</a>, <a href="fonts/OFL-IBMPlexMono.txt">IBM Plex licence</a>)</span>
+      <span data-year></span>
+    </p>
+  </footer>
+</body>
+</html>

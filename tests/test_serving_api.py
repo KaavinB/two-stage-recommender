@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -543,14 +544,16 @@ def test_export_requires_the_serving_copurchase_table(
     assert not (tmp_path / "bundle").exists()
 
 
-def test_demo_page_is_self_contained_html_wired_to_the_api(client):
+def test_home_page_is_html_wired_to_the_api_that_loads_only_its_own_files(client):
     response = client.get("/")
 
+    resources = re.findall(r'<(?:script|link|img)\b[^>]*\b(?:src|href)="([^"]+)"', response.text)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "/customers/sample" in response.text
     assert "include_timings=true" in response.text
-    assert "http://" not in response.text and "https://" not in response.text
+    assert resources
+    assert [url for url in resources if "//" in url] == []
 
 
 def test_customer_sample_lists_known_warm_and_cold_start_customers(

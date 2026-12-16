@@ -1,5 +1,5 @@
-# The serving image needs only the Python packages and the serving bundle; keep data, models
-# and experiment tracking out of the build context.
+# The serving image needs only the Python packages, the serving bundle and the docs/ site;
+# keep data, models and experiment tracking out of the build context.
 **/__pycache__
 **/*.py[cod]
 .git

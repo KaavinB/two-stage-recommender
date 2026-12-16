@@ -7,17 +7,19 @@ feature store with both models from the MLflow Model Registry instead, at the la
 unless ``MLFLOW_RETRIEVAL_VERSION`` or ``MLFLOW_RANKER_VERSION`` pin one.
 
 Endpoints: ``GET /recommend/{customer_id}?k=10[&include_timings=true]``,
-``GET /customers/sample?limit=12``, ``GET /health`` and ``GET /``, a self-contained demo page.
+``GET /customers/sample?limit=12`` and ``GET /health``. ``GET /`` serves the "Next Week's Bag"
+site in ``docs/`` (the same files GitHub Pages hosts), with each of its static files at its
+path below ``docs/``; without ``docs/index.html`` it serves the self-contained demo page.
 """
 
 import os
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from serving.artifacts import MAX_SAMPLE_CUSTOMERS, ArtifactStore
@@ -26,6 +28,19 @@ DEFAULT_BUNDLE_DIR = "artifacts/serving"
 MAX_K = 100
 DEFAULT_SAMPLE_LIMIT = 12
 DEMO_PAGE = Path(__file__).with_name("demo.html")
+SITE_DIR = Path(__file__).resolve().parents[1] / "docs"
+SITE_INDEX = "index.html"
+# Media type of every site file type that is served; anything else in ``docs/`` stays private.
+# Spelled out because ``mimetypes`` differs by platform (python:3.11-slim lacks woff2).
+SITE_MEDIA_TYPES: dict[str, str] = {
+    ".css": "text/css",
+    ".js": "text/javascript",
+    ".json": "application/json",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain",
+    ".woff2": "font/woff2",
+}
 
 
 class RecommendationResponse(BaseModel):
@@ -71,8 +86,32 @@ def load_store_from_env(environ: Mapping[str, str] | None = None) -> ArtifactSto
     )
 
 
-def create_app(store: ArtifactStore | None = None) -> FastAPI:
-    """The serving app; without a ``store`` it loads one from the environment at startup."""
+def site_assets(site_dir: Path) -> dict[str, Path]:
+    """URL path -> file of every static site file under ``site_dir`` with a served suffix."""
+    if not site_dir.is_dir():
+        return {}
+    return {
+        path.relative_to(site_dir).as_posix(): path
+        for path in sorted(site_dir.rglob("*"))
+        if path.is_file() and path.suffix in SITE_MEDIA_TYPES
+    }
+
+
+def _file_endpoint(path: Path) -> Callable[[], FileResponse]:
+    media_type = SITE_MEDIA_TYPES[path.suffix]
+
+    def serve_file() -> FileResponse:
+        return FileResponse(path, media_type=media_type)
+
+    return serve_file
+
+
+def create_app(store: ArtifactStore | None = None, site_dir: Path = SITE_DIR) -> FastAPI:
+    """The serving app; without a ``store`` it loads one from the environment at startup.
+
+    ``GET /`` serves ``site_dir/index.html`` (or the demo page when it is missing) and each
+    site file found at creation gets its own exact route, so unknown paths still 404 as before.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -80,11 +119,12 @@ def create_app(store: ArtifactStore | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title="Two-stage recommender", lifespan=lifespan)
-    demo_page = DEMO_PAGE.read_text(encoding="utf-8")
+    site_index = Path(site_dir) / SITE_INDEX
+    home_page = (site_index if site_index.is_file() else DEMO_PAGE).read_text(encoding="utf-8")
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def demo() -> HTMLResponse:
-        return HTMLResponse(demo_page)
+    def home() -> HTMLResponse:
+        return HTMLResponse(home_page)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -116,6 +156,16 @@ def create_app(store: ArtifactStore | None = None) -> FastAPI:
             items=result.items,
             source=result.source,
             timings_ms=result.timings_ms if include_timings else None,
+        )
+
+    # Registered after the API so an API route always wins a path both would match.
+    for url_path, path in site_assets(Path(site_dir)).items():
+        app.add_api_route(
+            f"/{url_path}",
+            _file_endpoint(path),
+            methods=["GET"],
+            include_in_schema=False,
+            name=f"site:{url_path}",
         )
 
     return app

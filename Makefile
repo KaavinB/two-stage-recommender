@@ -19,10 +19,13 @@ USERS ?= 50
 SPAWN_RATE ?= 10
 DURATION ?= 1m
 IMAGE ?= recommender-serving
+GAME_FEATURE_DIR ?= $(DATA_DIR)/ranker_features_v2
+GAME_MODEL_DIR ?= artifacts/ranking_v2_final
+GAME_ROUNDS ?= 50
 
 .PHONY: lint test prepare prepare-sample examples features baselines train-retrieval \
 	sweep-retrieval export-retrieval candidates ranker-features train-ranker eval-test \
-	bundle-serving serve benchmark load-test charts docker-build docker-run
+	bundle-serving serve benchmark load-test charts export-game docker-build docker-run
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -103,6 +106,12 @@ load-test:
 
 charts:
 	$(PYTHON) -m evaluation.charts --summary-json docs/results_summary.json --output-dir docs
+
+# Held-out test-week shoppers scored by the frozen ranker, as rounds of the docs/ site's game.
+export-game:
+	$(PYTHON) -m evaluation.export_game_data --data-dir $(DATA_DIR) \
+		--feature-dir $(GAME_FEATURE_DIR) --model-dir $(GAME_MODEL_DIR) \
+		--output docs/game_data.json --n-rounds $(GAME_ROUNDS)
 
 docker-build:
 	docker build -f serving/Dockerfile -t $(IMAGE) .

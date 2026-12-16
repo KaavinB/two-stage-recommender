@@ -24,6 +24,8 @@ COPY retrieval/ retrieval/
 COPY ranking/ ranking/
 COPY serving/ serving/
 COPY artifacts/serving/ artifacts/serving/
+# The "Next Week's Bag" site served at GET /: pages, game rounds, charts and fonts.
+COPY docs/ docs/
 
 ENV SERVING_BUNDLE_DIR=/app/artifacts/serving
 
