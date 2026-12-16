@@ -11,9 +11,7 @@ import argparse
 import json
 import random
 import shutil
-import subprocess
 from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -28,6 +26,7 @@ from mlflow.models import ModelSignature
 from mlflow.types.schema import Array, ColSpec, DataType, Schema
 
 from common.config import HISTORY_LEN
+from common.tracking import git_commit, mlflow_run
 from retrieval.dataset import (
     RetrievalExamples,
     compute_log_q,
@@ -143,23 +142,6 @@ def seed_everything(seed: int) -> None:
     torch.manual_seed(seed)
 
 
-def git_commit() -> str:
-    """Short hash of the checked-out commit, or ``unknown`` outside a git checkout."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-            cwd=Path(__file__).resolve().parent,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return "unknown"
-    commit = result.stdout.strip()
-    return commit if result.returncode == 0 and commit else "unknown"
-
-
 def _pip_requirements() -> list[str]:
     return [
         f"torch=={torch.__version__}",
@@ -243,16 +225,6 @@ def _rank(
     return metrics[recall_name], metrics[ndcg_name]
 
 
-def _mlflow_run(
-    tracking_uri: str | None, experiment_name: str, run_name: str | None
-) -> AbstractContextManager[mlflow.ActiveRun | None]:
-    if tracking_uri is None:
-        return nullcontext()
-    mlflow.set_tracking_uri(tracking_uri)
-    mlflow.set_experiment(experiment_name)
-    return mlflow.start_run(run_name=run_name, nested=mlflow.active_run() is not None)
-
-
 def train_retrieval(
     data_dir: Path,
     output_dir: Path,
@@ -294,7 +266,7 @@ def train_retrieval(
     recall_name = recall_metric(config.eval_k)
     checkpoint_path = output_dir / BEST_CHECKPOINT_FILE
 
-    with _mlflow_run(tracking_uri, experiment_name, run_name) as run:
+    with mlflow_run(tracking_uri, experiment_name, run_name) as run:
         if run is not None:
             mlflow.log_params(
                 asdict(config) | {"git_commit": git_commit(), "n_train_examples": len(examples)}
@@ -394,7 +366,7 @@ def run_sweep(
         raise ValueError("registering a model needs MLflow tracking (a tracking_uri)")
     output_dir = Path(output_dir)
     recall_name = f"best_{recall_metric(base_config.eval_k)}"
-    with _mlflow_run(tracking_uri, experiment_name, run_name) as parent:
+    with mlflow_run(tracking_uri, experiment_name, run_name) as parent:
         runs = []
         for name, config in sweep_configs(base_config, grid):
             summary = train_retrieval(

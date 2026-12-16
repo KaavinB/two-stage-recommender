@@ -9,6 +9,7 @@ is what guarantees there is no training/serving skew.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import numpy as np
@@ -80,6 +81,45 @@ FEATURE_FILL_VALUES: dict[str, float] = {
 }
 if set(FEATURE_FILL_VALUES) != set(BASE_SIGNAL_NAMES):
     raise RuntimeError("FEATURE_FILL_VALUES must define exactly one value per base signal")
+
+# Item signals copied from the ``items`` table: feature name -> items column.
+ITEM_ATTRIBUTE_FEATURES: dict[str, str] = {
+    "item_product_type_idx": "product_type_idx",
+    "item_colour_group_idx": "colour_group_idx",
+    "item_department_idx": "department_idx",
+}
+
+# Customer x item affinities, aggregated from purchases strictly before a snapshot's as-of date
+# and stored as snapshot tables, so serving looks up exactly what offline feature building joins.
+# ``customer_item_stats`` holds (customer_idx, item_idx, ci_buy_cnt, ci_days_since_last).
+CUSTOMER_ITEM_STATS_TABLE = "customer_item_stats"
+# Category code of a missing/blank item attribute (see ``pipelines.prepare.encode_categorical``).
+MISSING_ATTRIBUTE_IDX = 0
+
+
+@dataclass(frozen=True)
+class AttributeAffinity:
+    """``feature`` counts the customer's past purchases whose item shares the candidate's
+    ``item_column`` code.
+
+    Stored as ``(customer_idx, <item_column>, <feature>)`` rows in snapshot table ``table``.
+    Purchases with the missing code are never counted, so a missing code matches nothing.
+    """
+
+    feature: str
+    item_column: str
+    table: str
+
+
+ATTRIBUTE_AFFINITIES: tuple[AttributeAffinity, ...] = (
+    AttributeAffinity("ci_same_product_code_cnt", "product_code_idx", "cust_product_code_counts"),
+    AttributeAffinity("ci_same_product_type_cnt", "product_type_idx", "cust_product_type_counts"),
+    AttributeAffinity("ci_same_colour_group_cnt", "colour_group_idx", "cust_colour_group_counts"),
+)
+AFFINITY_TABLES: tuple[str, ...] = (
+    CUSTOMER_ITEM_STATS_TABLE,
+    *(affinity.table for affinity in ATTRIBUTE_AFFINITIES),
+)
 
 
 class SignalSource(Protocol):

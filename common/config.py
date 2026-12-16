@@ -189,6 +189,16 @@ class DataPaths:
     def snapshots_dir(self) -> Path:
         return self.data_dir / "snapshots"
 
+    @property
+    def candidates(self) -> Path:
+        """Blended ranker candidates, one Parquet directory per target week."""
+        return self.data_dir / "candidates"
+
+    @property
+    def ranker_features(self) -> Path:
+        """Ranker base signals per candidate, one Parquet directory per target week."""
+        return self.data_dir / "ranker_features"
+
     def snapshot(self, week_name: str) -> SnapshotPaths:
         if week_name not in SNAPSHOT_NAMES:
             raise ValueError(f"unknown snapshot {week_name!r}; expected one of {SNAPSHOT_NAMES}")
