@@ -26,7 +26,6 @@
     build_features: "Build 26 features",
     rank_and_sort: "XGBoost rank",
   };
-  const ORDINALS = ["first", "second", "third", "fourth"];
 
   const number = new Intl.NumberFormat("en-US");
   const garments = window.NWBGarments;
@@ -77,6 +76,23 @@
 
   function colourName(article) {
     return article.colour_group_name || "Colour not listed";
+  }
+
+  function itemSubtitle(article) {
+    const colour = colourName(article);
+    const type = (article.product_type_name || "").trim();
+    if (!type || type.toLowerCase() === "unknown") return colour;
+    const nameLower = (article.prod_name || "").toLowerCase();
+    const typeLower = type.toLowerCase();
+    const tokens = typeLower.split(/[\s/]+/).filter((t) => t.length >= 3);
+    const alreadyNamed = tokens.some((token) => {
+      const stem = token.endsWith("s") && token.length > 3 ? token.slice(0, -1) : token;
+      return nameLower.includes(stem);
+    });
+    if (alreadyNamed) return colour;
+    if (typeLower === "trousers" && nameLower.includes("tregging")) return colour;
+    if (typeLower === "leggings/tights" && nameLower.includes("denim")) return `${colour} jeggings`;
+    return `${colour} ${typeLower}`;
   }
 
   function shuffle(values) {
@@ -142,6 +158,7 @@
     state.streak = 0;
     state.bestStreak = 0;
     renderRound();
+    if (window.scrollY > 0) window.scrollTo(0, 0);
   }
 
   function currentRound() {
@@ -156,20 +173,10 @@
     return round.candidates.find((card) => card[field] === 1);
   }
 
-  function sourceList(sources) {
-    const names = sources.map((key) => SOURCE_LABEL[key] || key);
-    if (names.length <= 1) return names.join("");
-    return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  }
-
   function ordinal(n) {
     const tens = n % 100;
     const suffix = tens >= 11 && tens <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th";
     return `${n}${suffix}`;
-  }
-
-  function pieces(n) {
-    return `${number.format(n)} ${n === 1 ? "piece" : "pieces"}`;
   }
 
   // The strongest plain-language reason, from the signals the ranker saw.
@@ -178,24 +185,11 @@
     const type = card.product_type_name ? card.product_type_name.toLowerCase() : "piece";
     if (s.ci_buy_cnt > 0) return `They had bought this exact piece ${s.ci_buy_cnt === 1 ? "once" : `${s.ci_buy_cnt} times`} before.`;
     if (s.ci_same_product_code_cnt > 0) return "They already owned this style in another colour.";
-    if (s.co_rank) return `Shoppers who bought what they bought often added this too (co-purchase rank ${s.co_rank}).`;
-    if (s.ci_same_product_type_cnt > 1) return `They had bought ${s.ci_same_product_type_cnt} other pieces of the type ${type}.`;
-    if (s.tt_rank) return `The two-tower model placed it ${ordinal(s.tt_rank)} of 100 for their taste.`;
+    if (s.co_rank) return `Often bought alongside pieces in their history (#${s.co_rank} match).`;
+    if (s.ci_same_product_type_cnt > 1) return `They already bought ${s.ci_same_product_type_cnt} similar ${type} pieces.`;
+    if (s.tt_rank) return `Close match to their past style (#${s.tt_rank} of 100 taste picks).`;
     if (card.pop_rank_overall) return `It was the ${ordinal(card.pop_rank_overall)} best seller the week before.`;
     return "Nothing in their history pointed at it.";
-  }
-
-  function signalTags(card) {
-    const s = card.signals;
-    const tags = [];
-    if (s.ci_buy_cnt > 0) tags.push("Bought before");
-    else if (s.ci_same_product_code_cnt > 0) tags.push("Same style, new colour");
-    if (s.ci_same_colour_group_cnt >= 2) tags.push("Their colour");
-    if (s.co_rank && s.co_rank <= 10) tags.push("Bought together");
-    if (s.tt_rank && s.tt_rank <= 10) tags.push("Taste match");
-    if (s.item_trend_7d_28d >= 1.5 && s.item_cnt_7d >= 50) tags.push("Selling faster");
-    if (card.pop_rank_overall && card.pop_rank_overall <= 30) tags.push(`Top ${card.pop_rank_overall} seller`);
-    return tags;
   }
 
   function selectTab(tab, moveFocus) {
@@ -205,11 +199,11 @@
       other.tabIndex = selected ? 0 : -1;
       document.getElementById(other.getAttribute("aria-controls")).hidden = !selected;
     });
-    dom.scoreboard.hidden = tab.id !== "tab-play";
     if (moveFocus) tab.focus();
     if (tab.id === "tab-model") checkApi();
     const hash = tab.id === "tab-model" ? "#model" : "#play";
     if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+    if (window.scrollY > 0) window.scrollTo(0, 0);
   }
 
   function wireTabs() {
@@ -249,7 +243,7 @@
     return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
   }
 
-  function progressMarkup() {
+  function progressMarkup(showRedeal = true) {
     const segments = state.deal
       .map((_, i) => {
         const result = state.results[i];
@@ -262,8 +256,7 @@
     return `
       <div class="progress">
         <div class="progress-strip" role="img" aria-label="${esc(label)}">${segments}</div>
-        <p class="progress-line"><span>Round ${Math.min(state.position + 1, state.deal.length)} of ${state.deal.length}</span><span>Streak <span class="mono">${state.streak}</span></span></p>
-        <button type="button" class="text-button" data-action="redeal">New deal</button>
+        <p class="progress-line"><span>${showRedeal ? `Streak <span class="mono">${state.streak}</span>` : `Best streak <span class="mono">${state.bestStreak}</span>`}</span>${showRedeal ? '<button type="button" class="text-button" data-action="redeal">New deal</button>' : ""}</p>
       </div>`;
   }
 
@@ -277,7 +270,7 @@
             <span class="thumb">${garment(item)}</span>
             <span class="history-text">
               <span class="history-name">${esc(item.prod_name)}</span>
-              <span class="history-meta">${swatch(item)}${esc(colourName(item))}</span>
+              <span class="history-meta">${swatch(item)}${esc(itemSubtitle(item))}</span>
             </span>
           </button>
           <div class="history-desc" id="history-${i}" hidden>
@@ -300,6 +293,12 @@
     const item = event.target.closest(".history-item");
     if (item) {
       const open = item.getAttribute("aria-expanded") === "true";
+      dom.dossier.querySelectorAll('.history-item[aria-expanded="true"]').forEach((other) => {
+        if (other !== item) {
+          other.setAttribute("aria-expanded", "false");
+          document.getElementById(other.getAttribute("aria-controls")).hidden = true;
+        }
+      });
       item.setAttribute("aria-expanded", String(!open));
       document.getElementById(item.getAttribute("aria-controls")).hidden = open;
       return;
@@ -312,13 +311,13 @@
     return `
       <li>
         <button type="button" class="plate" data-index="${index}" aria-label="${esc(label)}">
-          <span class="plate-canvas">${garment(card)}<span class="plate-tags"></span></span>
+          <span class="plate-canvas"><span class="plate-index mono" aria-hidden="true">${index + 1}</span>${garment(card)}<span class="plate-tags"></span></span>
           <span class="plate-caption">
             <span class="plate-head">
               <span class="plate-name">${esc(card.prod_name)}</span>
               <span class="plate-price mono">${esc(card.price_display || "")}</span>
             </span>
-            <span class="plate-meta">${swatch(card)}${esc(colourName(card))}</span>
+            <span class="plate-meta">${swatch(card)}${esc(itemSubtitle(card))}</span>
           </span>
         </button>
       </li>`;
@@ -363,7 +362,7 @@
       </div>`;
   }
 
-  function choose(index) {
+  function choose(index, fromKeyboard = false) {
     if (state.choice !== null) return;
     const round = currentRound();
     const card = round.candidates[index];
@@ -391,6 +390,7 @@
       plate.querySelector(".plate-tags").innerHTML = tags.join("");
       plate.classList.toggle("is-purchased", candidate.is_purchased);
       plate.classList.toggle("is-choice", i === index);
+      plate.classList.toggle("is-ai", candidate.xgb_rank_in_round === 1);
       plate.disabled = true;
     });
     const verdict = dom.stage.querySelector(".verdict");
@@ -398,7 +398,7 @@
     renderXray(round);
     renderDossier(round);
     updateScoreboard();
-    verdict.querySelector('[data-action="next"]').focus({ preventScroll: true });
+    if (fromKeyboard) verdict.querySelector('[data-action="next"]').focus({ preventScroll: true });
   }
 
   function next() {
@@ -411,7 +411,7 @@
     }
     renderRound();
     dom.stage.querySelector(".question").focus({ preventScroll: true });
-    dom.stage.scrollIntoView({ block: "start", behavior: "auto" });
+    if (window.scrollY > 0) window.scrollTo(0, 0);
   }
 
   function sourceCell(card) {
@@ -449,8 +449,8 @@
       `<tr><th scope="row">${label}</th>${round.candidates.map((card, i) => `<td data-col="${i}">${cell(card)}</td>`).join("")}</tr>`;
     xray.innerHTML = `
       <div class="xray-head">
-        <h2 id="xray-title">How the model saw these four</h2>
-        <p class="muted">A piece can only be ranked if a retrieval source put it on the shortlist first. Switch a source off to see which of these four would never have reached the ranker without it.</p>
+        <h2 id="xray-title">How the AI shortlisted and ranked these four</h2>
+        <p class="muted">Switch a source off to see which pieces drop off the shortlist before ranking.</p>
       </div>
       <fieldset class="source-filter">
         <legend>Retrieval sources</legend>
@@ -464,16 +464,14 @@
         <table class="signals">
           <thead><tr><th scope="col"><span class="visually-hidden">Signal</span></th>${head}</tr></thead>
           <tbody>
-            ${row("XGBoost score", (card) => `<span class="mono">${card.xgb_score.toFixed(3)}</span>`)}
-            ${row("Model rank", (card) => `<span class="mono">${card.xgb_rank_in_round} of 4</span><span class="sub mono">#${card.xgb_rank_overall} of ${round.pool_size}</span>`)}
-            ${row("Sources", sourceCell)}
+            ${row("Model rank", (card) => `<span class="mono">${card.xgb_rank_in_round} of 4</span><span class="sub mono">#${card.xgb_rank_overall} of ${round.pool_size} (${card.xgb_score.toFixed(2)})</span>`)}
+            ${row("Shortlisted by", sourceCell)}
             ${row(
               "Sold, last 7 days",
               (card) =>
                 `<span class="mono">${number.format(card.signals.item_cnt_7d)}</span><span class="sub mono">${card.signals.item_trend_7d_28d == null ? "" : `${card.signals.item_trend_7d_28d.toFixed(2)}× 4-week pace`}</span>`,
             )}
-            ${row("Shopper affinity", affinityCell)}
-            ${row("Reads as", (card) => signalTags(card).map((tag) => `<span class="read-tag">${tag}</span>`).join("") || '<span class="muted">Nothing stands out</span>')}
+            ${row("Shopper overlap", affinityCell)}
           </tbody>
         </table>
       </div>`;
@@ -521,7 +519,16 @@
       const open = panel.hidden;
       panel.hidden = !open;
       action.setAttribute("aria-expanded", String(open));
-      action.textContent = open ? "Hide model breakdown" : "Why the AI picked this";
+      action.textContent = open ? "Hide breakdown" : "Why the AI picked this";
+      if (open) {
+        const rack = dom.stage.querySelector(".rack");
+        if (rack) {
+          const targetY = Math.max(0, window.scrollY + rack.getBoundingClientRect().top + rack.offsetHeight * 0.45 - 12);
+          window.scrollTo({ top: targetY, behavior: "smooth" });
+        }
+      } else if (window.scrollY > 0) {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
     }
   }
 
@@ -568,6 +575,7 @@
     renderDossierSummary();
     updateScoreboard();
     dom.stage.querySelector(".receipt-title").focus({ preventScroll: true });
+    if (window.scrollY > 0) window.scrollTo(0, 0);
   }
 
   function renderDossierSummary() {
@@ -575,7 +583,7 @@
       <p class="dossier-kicker">Deal ${state.dealNumber} complete</p>
       <h2 class="shopper-id">${state.deal.length} shoppers, ${state.deal.length} bags</h2>
       <p class="muted dossier-note">Each round was a real customer from the held-out week. The model never saw that week while it was trained or tuned.</p>
-      ${progressMarkup()}`;
+      ${progressMarkup(false)}`;
   }
 
   function renderMessage(title, body, withRetry) {
@@ -784,11 +792,11 @@
   function onKeydown(event) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     if (document.getElementById("view-play").hidden || !state.deal.length) return;
-    if (event.target.closest("input, select, textarea, [contenteditable]")) return;
+    if (event.target instanceof Element && event.target.closest("input, select, textarea, [contenteditable]")) return;
     if (/^[1-4]$/.test(event.key) && state.choice === null && dom.stage.querySelector(".plate")) {
       event.preventDefault();
-      choose(Number(event.key) - 1);
-    } else if (event.key === "Enter" && state.choice !== null && !event.target.closest("button, a, summary")) {
+      choose(Number(event.key) - 1, true);
+    } else if (event.key === "Enter" && state.choice !== null && !(event.target instanceof Element && event.target.closest("button:not(:disabled), a, summary"))) {
       event.preventDefault();
       next();
     }
