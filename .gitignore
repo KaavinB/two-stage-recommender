@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Data (H&M Kaggle CSVs and derived Parquet tables)
+data/
+!tests/fixtures/
+
+# Models, indices, and experiment tracking
+artifacts/
+mlruns/
+mlflow.db
+mlflow.db-shm
+mlflow.db-wal
+spark-warehouse/
+metastore_db/
+derby.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+.env
