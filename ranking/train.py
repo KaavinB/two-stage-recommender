@@ -17,9 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -38,6 +36,7 @@ from common.tracking import git_commit, mlflow_run
 from evaluation.baselines import load_ground_truth, load_popular_items, top_up
 from evaluation.metrics import evaluate_recommendations
 from ranking.features import RankerSplit, load_ranker_split
+from ranking.ranker import RANKER_FILE, model_feature_indices, xgboost_threads
 
 TRAIN_SPLITS: tuple[str, ...] = tuple(RANKER_WEEKS)
 VAL_SPLIT = "val"
@@ -48,7 +47,6 @@ MAX_K = max(RECALL_K, NDCG_K)
 RECALL_METRIC = f"recall@{RECALL_K}"
 NDCG_METRIC = f"ndcg@{NDCG_K}"
 
-RANKER_FILE = "ranker.json"
 ABLATION_RANKER_FILE = "ranker_ablation.json"
 METADATA_FILE = "ranker_metadata.json"
 FEATURE_IMPORTANCES_FILE = "feature_importances.json"
@@ -105,34 +103,6 @@ class RankerConfig:
 
 class Scorer(Protocol):
     def predict(self, X: np.ndarray) -> np.ndarray: ...
-
-
-@contextmanager
-def xgboost_threads(requested: int | None) -> Iterator[int | None]:
-    """Yield the ``n_jobs`` XGBoost may use here: ``requested``, or 1 on macOS once PyTorch is
-    loaded, in which case every XGBoost thread pool in the block is pinned to one thread.
-
-    PyTorch bundles its own OpenMP runtime and XGBoost links Homebrew's; with PyTorch's loaded
-    first, any XGBoost OpenMP worker thread runs into PyTorch's runtime and the process crashes
-    (see ``retrieval/__init__.py``). The training CLI never loads PyTorch, so it keeps every
-    thread; only mixed processes such as the test suite or serving fall back to one.
-    """
-    if sys.platform != "darwin" or "torch" not in sys.modules:
-        yield requested
-        return
-    with xgb.config_context(nthread=1):
-        yield 1
-
-
-def model_feature_indices(ranker: xgb.XGBRanker, feature_names: Sequence[str]) -> list[int]:
-    """Columns of a matrix with ``feature_names`` columns that ``ranker`` was trained on."""
-    model_names = ranker.get_booster().feature_names
-    if model_names is None:
-        raise ValueError("the ranker does not record its feature names")
-    missing = [name for name in model_names if name not in feature_names]
-    if missing:
-        raise ValueError(f"the ranker expects features the split lacks: {missing}")
-    return [list(feature_names).index(name) for name in model_names]
 
 
 def load_ranker(path: Path) -> xgb.XGBRanker:

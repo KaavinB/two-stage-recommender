@@ -38,8 +38,11 @@ from common.config import (
 from common.features import (
     ATTRIBUTE_AFFINITIES,
     BASE_SIGNAL_NAMES,
+    CANDIDATE_SIGNALS,
     CUSTOMER_ITEM_STATS_TABLE,
+    CUSTOMER_STATS_COLUMNS,
     ITEM_ATTRIBUTE_FEATURES,
+    ITEM_STATS_COLUMNS,
     MISSING_ATTRIBUTE_IDX,
     RANKER_FEATURE_NAMES,
     build_feature_matrix,
@@ -47,22 +50,7 @@ from common.features import (
 from pipelines.spark_session import create_spark_session
 
 KEY_COLUMNS: tuple[str, ...] = ("customer_idx", "item_idx", "label")
-CANDIDATE_SIGNALS: tuple[str, ...] = (
-    "tt_score",
-    "tt_rank",
-    "src_two_tower",
-    "src_repeat",
-    "src_popular",
-)
 FEATURE_TABLE_COLUMNS: tuple[str, ...] = (*KEY_COLUMNS, *BASE_SIGNAL_NAMES)
-ITEM_STATS_COLUMNS: tuple[str, ...] = ("item_cnt_7d", "item_cnt_28d", "item_mean_price")
-CUSTOMER_STATS_COLUMNS: tuple[str, ...] = (
-    "cust_cnt_28d",
-    "cust_cnt_365d",
-    "cust_mean_price",
-    "cust_days_since_last",
-    "cust_online_share",
-)
 
 
 def past_interactions(

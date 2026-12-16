@@ -82,17 +82,36 @@ FEATURE_FILL_VALUES: dict[str, float] = {
 if set(FEATURE_FILL_VALUES) != set(BASE_SIGNAL_NAMES):
     raise RuntimeError("FEATURE_FILL_VALUES must define exactly one value per base signal")
 
+# Where each base signal comes from; offline feature building and serving read the same columns.
+# Signals of a blended candidate (``ranking.candidates.CandidateRecord`` fields).
+CANDIDATE_SIGNALS: tuple[str, ...] = (
+    "tt_score",
+    "tt_rank",
+    "src_two_tower",
+    "src_repeat",
+    "src_popular",
+)
 # Item signals copied from the ``items`` table: feature name -> items column.
 ITEM_ATTRIBUTE_FEATURES: dict[str, str] = {
     "item_product_type_idx": "product_type_idx",
     "item_colour_group_idx": "colour_group_idx",
     "item_department_idx": "department_idx",
 }
+# Columns of a snapshot's ``item_stats`` and ``customer_stats`` tables (named as the signals).
+ITEM_STATS_COLUMNS: tuple[str, ...] = ("item_cnt_7d", "item_cnt_28d", "item_mean_price")
+CUSTOMER_STATS_COLUMNS: tuple[str, ...] = (
+    "cust_cnt_28d",
+    "cust_cnt_365d",
+    "cust_mean_price",
+    "cust_days_since_last",
+    "cust_online_share",
+)
 
 # Customer x item affinities, aggregated from purchases strictly before a snapshot's as-of date
 # and stored as snapshot tables, so serving looks up exactly what offline feature building joins.
-# ``customer_item_stats`` holds (customer_idx, item_idx, ci_buy_cnt, ci_days_since_last).
+# ``customer_item_stats`` holds (customer_idx, item_idx, *CUSTOMER_ITEM_STATS_COLUMNS).
 CUSTOMER_ITEM_STATS_TABLE = "customer_item_stats"
+CUSTOMER_ITEM_STATS_COLUMNS: tuple[str, ...] = ("ci_buy_cnt", "ci_days_since_last")
 # Category code of a missing/blank item attribute (see ``pipelines.prepare.encode_categorical``).
 MISSING_ATTRIBUTE_IDX = 0
 

@@ -1,6 +1,8 @@
 """Non-personalised and classic baselines the two-stage model must beat.
 
-Popularity and repeat baselines run on snapshot Parquet via PyArrow, without Spark.
+Popularity and repeat baselines run on snapshot Parquet via PyArrow, without Spark. Only the ALS
+baseline imports PySpark, when it runs, so the PyArrow loaders here also serve the lean serving
+image, which does not install Spark.
 """
 
 from __future__ import annotations
@@ -9,13 +11,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from itertools import chain
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pyarrow.parquet as pq
-from pyspark.ml.recommendation import ALS
-from pyspark.sql import SparkSession
-from pyspark.sql import functions as F
 
 from common.config import RETRIEVAL_TRAIN_WINDOW, DataPaths, SnapshotPaths
+
+if TYPE_CHECKING:
+    from pyspark.sql import SparkSession
 
 
 def load_ground_truth(snapshot: SnapshotPaths) -> dict[int, set[int]]:
@@ -114,6 +117,9 @@ def fit_and_recommend_als(
     Every customer in ``eval_customer_idxs`` gets ``k`` items: ALS's ranking, topped up with
     ``popular_items`` when ALS returns fewer (or nothing, for customers unseen in training).
     """
+    from pyspark.ml.recommendation import ALS
+    from pyspark.sql import functions as F
+
     _check_k(k)
     start, end = (date.fromisoformat(day) for day in RETRIEVAL_TRAIN_WINDOW)
     purchase_counts = (

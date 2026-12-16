@@ -38,8 +38,7 @@ from retrieval.export import (
     load_faiss_index,
     retrieve_two_tower_scores,
 )
-from retrieval.model import load_user_tower_artifact
-from retrieval.train import select_device
+from retrieval.model import load_user_tower_artifact, select_device
 
 TWO_TOWER_K = 100
 POPULAR_CANDIDATE_K = 30

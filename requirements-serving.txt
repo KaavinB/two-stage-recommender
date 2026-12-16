@@ -1,0 +1,14 @@
+# CPU-only runtime of the serving image (serving/Dockerfile): no Spark, pandas or scikit-learn.
+# Versions match the training environment, so saved models load unchanged.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0
+faiss-cpu==1.16.1
+# xgboost-cpu ships the same `xgboost` module without the CUDA/NCCL libraries.
+xgboost-cpu==3.2.0
+numpy==2.4.6
+pyarrow==26.0.1
+fastapi==0.168.1
+uvicorn[standard]==0.57.0
+# Only needed to serve models from the MLflow Model Registry (MLFLOW_* variables); the skinny
+# client talks to a remote tracking server (http://...) and imports lazily.
+mlflow-skinny==3.18.1

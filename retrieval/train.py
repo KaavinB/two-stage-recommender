@@ -47,7 +47,7 @@ from retrieval.export import (
     export_artifacts,
     load_eval_split,
 )
-from retrieval.model import TwoTowerModel, in_batch_loss, save_checkpoint
+from retrieval.model import TwoTowerModel, in_batch_loss, save_checkpoint, select_device
 
 BEST_CHECKPOINT_FILE = "best_checkpoint.pt"
 TRAIN_SUMMARY_FILE = "train_summary.json"
@@ -78,22 +78,6 @@ SWEEP_GRID: dict[str, tuple[Any, ...]] = {
     "hist_len": (5, 10),
     "use_logq": (False,),
 }
-
-
-def select_device(requested: str = "auto") -> torch.device:
-    """``auto`` picks CUDA, then Apple MPS, then CPU; an explicit device must be available."""
-    if requested == "auto":
-        if torch.cuda.is_available():
-            return torch.device("cuda")
-        if torch.backends.mps.is_available():
-            return torch.device("mps")
-        return torch.device("cpu")
-    device = torch.device(requested)
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise ValueError("CUDA was requested but is not available")
-    if device.type == "mps" and not torch.backends.mps.is_available():
-        raise ValueError("MPS was requested but is not available")
-    return device
 
 
 @dataclass(frozen=True)

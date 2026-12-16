@@ -1,4 +1,4 @@
-"""Two-tower retrieval model, in-batch softmax loss and checkpoint I/O.
+"""Two-tower retrieval model, in-batch softmax loss, checkpoint I/O and torch device selection.
 
 The user tower mean-pools the *same* item-id embedding table the item tower uses, so customers
 are represented in the space their purchases live in. Checkpoints hold only plain containers
@@ -20,6 +20,22 @@ from common.mapping import PADDING_ITEM_IDX
 CAT_EMB_DIM = 16
 AGE_EMB_DIM = 8
 HIDDEN_DIM = 128
+
+
+def select_device(requested: str = "auto") -> torch.device:
+    """``auto`` picks CUDA, then Apple MPS, then CPU; an explicit device must be available."""
+    if requested == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    device = torch.device(requested)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA was requested but is not available")
+    if device.type == "mps" and not torch.backends.mps.is_available():
+        raise ValueError("MPS was requested but is not available")
+    return device
 
 
 class ItemTower(nn.Module):

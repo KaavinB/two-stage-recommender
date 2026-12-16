@@ -1,0 +1,17 @@
+# The serving image needs only the Python packages and the serving bundle; keep data, models
+# and experiment tracking out of the build context.
+**/__pycache__
+**/*.py[cod]
+.git
+.venv
+.pytest_cache
+.ruff_cache
+data
+mlruns
+mlflow.db*
+spark-warehouse
+metastore_db
+derby.log
+artifacts/*
+!artifacts/serving
+tests
