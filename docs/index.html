@@ -19,9 +19,12 @@
     <div class="brand">
       <p class="brand-mark">NEXT WEEK'S BAG</p>
     </div>
-    <div class="tabs" role="tablist" aria-label="Views">
-      <button type="button" role="tab" id="tab-play" aria-controls="view-play" aria-selected="true">Play</button>
-      <button type="button" role="tab" id="tab-model" aria-controls="view-model" aria-selected="false" tabindex="-1">How it works</button>
+    <div class="nav-group">
+      <div class="tabs" role="tablist" aria-label="Views">
+        <button type="button" role="tab" id="tab-play" aria-controls="view-play" aria-selected="true">Play</button>
+        <button type="button" role="tab" id="tab-model" aria-controls="view-model" aria-selected="false" tabindex="-1">How it works</button>
+      </div>
+      <button type="button" class="rules-trigger" id="open-rules">Rules</button>
     </div>
     <dl class="scoreboard" id="scoreboard" aria-label="Score this deal">
       <div class="score-you"><dt>You</dt><dd id="score-you" class="mono">0</dd></div>
@@ -137,6 +140,30 @@ make docker-run
       </section>
     </section>
   </main>
+
+  <dialog class="intro-sheet" id="intro-sheet" aria-labelledby="intro-title">
+    <p class="intro-kicker">How to play</p>
+    <h2 id="intro-title" class="intro-title">Out-guess the recommender</h2>
+    <p class="intro-lede">Every round is a real H&amp;M shopper from a week the AI never saw.</p>
+    <dl class="intro-steps">
+      <div>
+        <dt>Check their wardrobe</dt>
+        <dd>Look at the pieces they bought recently.</dd>
+      </div>
+      <div>
+        <dt>Pick 1 of 4</dt>
+        <dd>Guess which piece they actually bought the following week.</dd>
+      </div>
+      <div>
+        <dt>Beat the model</dt>
+        <dd>Play 8 shoppers, compare picks with the AI, and inspect why it ranked each piece.</dd>
+      </div>
+    </dl>
+    <div class="intro-actions">
+      <button type="button" class="button-primary" id="intro-start">Start playing</button>
+      <p class="intro-keys small muted">Keys <kbd>1</kbd> to <kbd>4</kbd> to pick, <kbd>Enter</kbd> for next</p>
+    </div>
+  </dialog>
 
   <footer class="colophon">
     <p>Shopper data from <a href="https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data">H&amp;M Personalized Fashion Recommendations</a> on Kaggle, used for non-commercial research under the competition's data terms. Independent project, not affiliated with H&amp;M.</p>

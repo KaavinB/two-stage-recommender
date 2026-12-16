@@ -10,6 +10,7 @@
   const DEAL_SIZE = 8;
   const DATA_URL = "game_data.json";
   const PROGRESS_KEY = "nwb-progress-v1";
+  const ONBOARD_KEY = "nwb-onboarded-v1";
   const API_TIMEOUT_MS = 2500;
   const SOURCES = [
     { key: "two_tower", label: "Two-Tower" },
@@ -54,6 +55,9 @@
     scoreAi: document.getElementById("score-ai"),
     dossier: document.getElementById("dossier"),
     stage: document.getElementById("stage"),
+    intro: document.getElementById("intro-sheet"),
+    introStart: document.getElementById("intro-start"),
+    openRules: document.getElementById("open-rules"),
   };
 
   function esc(value) {
@@ -789,8 +793,49 @@
     });
   }
 
+  function hasSeenIntro() {
+    try {
+      return window.localStorage.getItem(ONBOARD_KEY) === "1";
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function markIntroSeen() {
+    try {
+      window.localStorage.setItem(ONBOARD_KEY, "1");
+    } catch (error) {
+      /* Private windows may refuse storage; the intro simply closes for this session. */
+    }
+  }
+
+  function openIntro(fromButton) {
+    if (!dom.intro || typeof dom.intro.showModal !== "function" || dom.intro.open) return;
+    if (dom.introStart) dom.introStart.textContent = fromButton ? "Back to game" : "Start playing";
+    dom.intro.showModal();
+  }
+
+  function closeIntro() {
+    markIntroSeen();
+    if (dom.intro && dom.intro.open) dom.intro.close();
+  }
+
+  function wireIntro() {
+    if (!dom.intro) return;
+    if (dom.introStart) dom.introStart.addEventListener("click", closeIntro);
+    if (dom.openRules) dom.openRules.addEventListener("click", () => openIntro(true));
+    dom.intro.addEventListener("close", markIntroSeen);
+    dom.intro.addEventListener("click", (event) => {
+      if (event.target === dom.intro) closeIntro();
+    });
+    if (!hasSeenIntro() && window.location.hash !== "#model") {
+      openIntro(false);
+    }
+  }
+
   function onKeydown(event) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (dom.intro && dom.intro.open) return;
     if (document.getElementById("view-play").hidden || !state.deal.length) return;
     if (event.target instanceof Element && event.target.closest("input, select, textarea, [contenteditable]")) return;
     if (/^[1-4]$/.test(event.key) && state.choice === null && dom.stage.querySelector(".plate")) {
@@ -844,6 +889,7 @@
       node.textContent = String(new Date().getFullYear());
     });
     wireTabs();
+    wireIntro();
     wireApi();
     dom.dossier.addEventListener("click", onDossierClick);
     dom.stage.addEventListener("click", onStageClick);
