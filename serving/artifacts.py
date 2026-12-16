@@ -3,7 +3,8 @@
 A serving bundle is one directory holding
 
 * ``feature_store.npz``: every snapshot table a request reads, as flat NumPy arrays: dense
-  arrays indexed by ``item_idx`` or ``customer_idx`` and per-customer rows in CSR layout;
+  arrays indexed by ``item_idx`` or ``customer_idx`` and per-customer (and, for the item-item
+  co-purchase graph, per-item) rows in CSR layout;
 * the models: ``user_tower.pt``, ``faiss_flat.index`` and ``ranker.json``;
 * ``bundle_metadata.json`` and ``test_customer_ids.txt`` (customers for load tests).
 
@@ -29,6 +30,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -39,7 +41,13 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import xgboost as xgb
 
-from common.config import SERVING_SNAPSHOT, SNAPSHOT_NAMES, DataPaths, snapshot_as_of
+from common.config import (
+    COPURCHASE_CANDIDATE_K,
+    SERVING_SNAPSHOT,
+    SNAPSHOT_NAMES,
+    DataPaths,
+    snapshot_as_of,
+)
 from common.features import (
     ATTRIBUTE_AFFINITIES,
     CANDIDATE_SIGNALS,
@@ -60,6 +68,7 @@ from ranking.candidates import (
     CandidateRecord,
     blend_candidates,
 )
+from ranking.copurchase import CoPurchaseGraph, load_copurchase_graph, score_copurchase
 from ranking.ranker import (
     RANKER_FILE,
     booster_scores,
@@ -87,6 +96,8 @@ MLMODEL_FILE = "MLmodel"
 DEFAULT_N_TEST_CUSTOMER_IDS = 2000
 # Share of load-test customers drawn from known customers without a purchase history.
 COLD_START_TEST_SHARE = 0.1
+# Most customers ``ArtifactStore.sample_customer_ids`` returns per group.
+MAX_SAMPLE_CUSTOMERS = 50
 
 # Steps of a ranked request, in order, as keys of ``RecommendationResult.timings_ms``.
 REQUEST_STEPS: tuple[str, ...] = (
@@ -181,11 +192,13 @@ class FeatureStore:
     customer_item_stats: KeyedRows
     attribute_counts: dict[str, KeyedRows]
     popular_items: np.ndarray
+    copurchase: CoPurchaseGraph
 
     def __post_init__(self) -> None:
         sizes = [
             (f"item array {name}", array, self.n_items + 1) for name, array in self._item_arrays()
         ]
+        sizes.append(("copurchase offsets", self.copurchase.offsets, self.n_items + 2))
         sizes += [
             (f"customer array {name}", array, self.n_users + 1)
             for name, array in (
@@ -254,6 +267,17 @@ class FeatureStore:
         known[self.customer_idxs] = True
         return np.flatnonzero(known & ((self.hist.lengths() > 0) == with_history))
 
+    def spread_customer_ids(self, with_history: bool, n: int) -> list[str]:
+        """Up to ``n`` ids of known customers with (or without) a non-empty ``hist``, evenly
+        spaced over all of them in sorted id order; the same on every call."""
+        if n < 0:
+            raise ValueError(f"n must be non-negative, got {n}")
+        has_history = self.hist.lengths()[self.customer_idxs] > 0
+        positions = np.flatnonzero(has_history == with_history)
+        if len(positions) > n:
+            positions = positions[np.linspace(0, len(positions) - 1, n).round().astype(np.int64)]
+        return [bytes(raw).decode("utf-8") for raw in self.customer_ids[positions]]
+
     def base_signals(
         self, customer_idx: int, candidates: Sequence[CandidateRecord]
     ) -> dict[str, np.ndarray]:
@@ -289,6 +313,9 @@ class FeatureStore:
             "customer_idxs": self.customer_idxs,
             "cust_age_bucket": self.cust_age_bucket,
             "popular_items": self.popular_items,
+            "copurchase.offsets": self.copurchase.offsets,
+            "copurchase.neighbors": self.copurchase.neighbors,
+            "copurchase.scores": self.copurchase.scores,
         }
         arrays |= {f"item_attributes.{k}": v for k, v in self.item_attributes.items()}
         arrays |= {f"item_stats.{k}": v for k, v in self.item_stats.items()}
@@ -335,6 +362,9 @@ class FeatureStore:
                 for affinity in ATTRIBUTE_AFFINITIES
             },
             popular_items=get("popular_items"),
+            copurchase=CoPurchaseGraph(
+                get("copurchase.offsets"), get("copurchase.neighbors"), get("copurchase.scores")
+            ),
         )
 
     def save(self, path: Path) -> None:
@@ -429,8 +459,9 @@ def _keyed_rows(
 def build_feature_store(data_dir: Path, snapshot: str = SERVING_SNAPSHOT) -> FeatureStore:
     """The feature store of ``snapshot`` from the Parquet tables under ``data_dir``.
 
-    Besides the snapshot's own tables, the snapshot directory must hold the customer x item
-    affinity tables written by ``ranking.features.export_serving_affinities``.
+    Besides the snapshot's own tables (``copurchase`` included), the snapshot directory must
+    hold the customer x item affinity tables written by
+    ``ranking.features.export_serving_affinities``.
     """
     if snapshot not in SNAPSHOT_NAMES:
         raise ValueError(f"unknown snapshot {snapshot!r}; expected one of {SNAPSHOT_NAMES}")
@@ -533,6 +564,7 @@ def build_feature_store(data_dir: Path, snapshot: str = SERVING_SNAPSHOT) -> Fea
         customer_item_stats=customer_item_stats,
         attribute_counts=attribute_counts,
         popular_items=_int_column(popular, "item_idx", 1, n_items).astype(np.int32),
+        copurchase=load_copurchase_graph(snapshot_paths.copurchase, n_items),
     )
 
 
@@ -793,13 +825,19 @@ class ArtifactStore:
         self,
         two_tower_pairs: Sequence[tuple[int, float]],
         customer_idx: int,
+        hist: Sequence[int],
         popular_k: int = POPULAR_CANDIDATE_K,
+        copurchase_k: int = COPURCHASE_CANDIDATE_K,
     ) -> list[CandidateRecord]:
+        """The customer's candidates from all four sources, blended exactly as
+        ``ranking.candidates.generate_candidates_for_week`` blends them offline; co-purchase
+        candidates are scored from the newest-first ``hist``."""
         return blend_candidates(
             two_tower_pairs,
             self.features.repeat_items.row(customer_idx),
             self.features.popular_items,
             popular_k,
+            score_copurchase(self.features.copurchase, hist, k=copurchase_k),
         )
 
     def build_features(
@@ -813,6 +851,21 @@ class ArtifactStore:
     def score_candidates(self, features: np.ndarray) -> np.ndarray:
         with xgboost_threads(None):
             return booster_scores(self.ranker, features)
+
+    @cached_property
+    def _customer_samples(self) -> dict[str, list[str]]:
+        return {
+            "warm": self.features.spread_customer_ids(True, MAX_SAMPLE_CUSTOMERS),
+            "cold_start": self.features.spread_customer_ids(False, MAX_SAMPLE_CUSTOMERS),
+        }
+
+    def sample_customer_ids(self, limit: int) -> dict[str, list[str]]:
+        """Up to ``limit`` known customers with a purchase history (``warm``) and without one
+        (``cold_start``), spread over all known ids and the same on every call. The samples
+        are computed on the first call; later calls only slice them."""
+        if not 1 <= limit <= MAX_SAMPLE_CUSTOMERS:
+            raise ValueError(f"limit must be in [1, {MAX_SAMPLE_CUSTOMERS}], got {limit}")
+        return {group: ids[:limit] for group, ids in self._customer_samples.items()}
 
     def recommend(self, customer_id: str, k: int = 10) -> RecommendationResult:
         """Run the request steps for ``customer_id`` and return their top ``k`` article ids.
@@ -837,7 +890,7 @@ class ArtifactStore:
                 with _timed(timings, "faiss_search"):
                     two_tower_pairs = self.retrieve(user_vec)
                 with _timed(timings, "blend_candidates"):
-                    candidates = self.blend(two_tower_pairs, found.customer_idx)
+                    candidates = self.blend(two_tower_pairs, found.customer_idx, found.hist)
                 with _timed(timings, "build_features"):
                     features = self.build_features(found.customer_idx, candidates)
                 with _timed(timings, "rank_and_sort"):
@@ -930,6 +983,13 @@ def export_serving_bundle(
         "hist_len": store.hist_len,
         "feature_names": list(store.ranker_feature_names),
         "popular_top_k": len(features.popular_items),
+        "candidate_sources": {
+            "two_tower_k": TWO_TOWER_K,
+            "copurchase_k": COPURCHASE_CANDIDATE_K,
+            "popular_k": POPULAR_CANDIDATE_K,
+        },
+        "n_copurchase_edges": len(features.copurchase.neighbors),
+        "n_copurchase_seed_items": int((np.diff(features.copurchase.offsets) > 0).sum()),
         "retrieval_source": model_files.retrieval_source,
         "ranker_source": model_files.ranker_source,
         "n_test_customer_ids": len(test_ids),

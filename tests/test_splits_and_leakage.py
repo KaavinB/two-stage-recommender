@@ -1,3 +1,4 @@
+import shutil
 from collections import defaultdict
 from datetime import date
 
@@ -208,3 +209,55 @@ def test_ground_truth_covers_the_whole_week_including_cold_start_customers(canar
         2: {"actual_items": [13]},
         3: {"actual_items": [98]},
     }
+
+
+# Val week starts 2020-09-09, so its co-purchase window is 2020-08-12..2020-09-08. Items 98 and 99
+# are canaries bought on the week start (98 also by a customer with in-window purchases); items
+# 20 and 21 were bought together one day before the window opens.
+COPURCHASE_INTERACTIONS = [
+    (1, 10, "2020-09-05"),
+    (1, 11, "2020-09-05"),
+    (2, 10, "2020-08-12"),
+    (2, 12, "2020-08-12"),
+    (1, 98, "2020-09-09"),
+    (3, 98, "2020-09-09"),
+    (3, 99, "2020-09-09"),
+    (4, 20, "2020-08-11"),
+    (4, 21, "2020-08-11"),
+]
+
+
+@pytest.fixture(scope="module")
+def copurchase_data(spark, tmp_path_factory):
+    paths = DataPaths(tmp_path_factory.mktemp("copurchase_canary"))
+    make_interactions(spark, COPURCHASE_INTERACTIONS).write.parquet(str(paths.interactions))
+    run_features(spark, paths.data_dir, weeks=["val"], include_serving=False)
+    return paths
+
+
+def copurchase_pairs(path):
+    return {
+        (row["seed_item_idx"], row["neighbor_item_idx"]) for row in pq.read_table(path).to_pylist()
+    }
+
+
+def test_copurchase_only_pairs_items_bought_in_the_28_days_before_week_start(copurchase_data):
+    pairs = copurchase_pairs(copurchase_data.snapshot("val").copurchase)
+
+    assert pairs == {(10, 11), (11, 10), (10, 12), (12, 10)}
+    assert not {item for pair in pairs for item in pair} & {98, 99, 20, 21}
+
+
+def test_copurchase_backfill_rewrites_only_the_copurchase_table(spark, copurchase_data, tmp_path):
+    paths = DataPaths(tmp_path)
+    shutil.copytree(copurchase_data.interactions, paths.interactions)
+
+    counts = run_features(
+        spark, paths.data_dir, weeks=["val"], include_serving=False, only_copurchase=True
+    )
+
+    assert counts == {"val": {"copurchase": 4}}
+    assert {path.name for path in paths.snapshot("val").root.iterdir()} == {"copurchase"}
+    assert copurchase_pairs(paths.snapshot("val").copurchase) == copurchase_pairs(
+        copurchase_data.snapshot("val").copurchase
+    )

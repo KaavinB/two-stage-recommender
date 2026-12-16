@@ -15,10 +15,13 @@ from typing import Any, Protocol
 import numpy as np
 
 RANKER_FEATURE_NAMES: tuple[str, ...] = (
-    # Retrieval
+    # Retrieval and candidate sources
     "tt_score",
     "tt_rank",
     "src_two_tower",
+    "co_score",
+    "co_rank",
+    "src_copurchase",
     "src_repeat",
     "src_popular",
     # Item
@@ -46,6 +49,7 @@ RANKER_FEATURE_NAMES: tuple[str, ...] = (
 ABLATION_EXCLUDE_FEATURES: tuple[str, ...] = ("tt_score", "tt_rank", "src_two_tower")
 
 MISSING_TT_RANK = 1000.0
+MISSING_CO_RANK = 1000.0
 MISSING_DAYS_SINCE = 999.0
 
 DERIVED_FEATURE_NAMES: tuple[str, ...] = ("item_trend_7d_28d",)
@@ -59,6 +63,9 @@ FEATURE_FILL_VALUES: dict[str, float] = {
     "tt_score": math.nan,
     "tt_rank": MISSING_TT_RANK,
     "src_two_tower": 0.0,
+    "co_score": math.nan,
+    "co_rank": MISSING_CO_RANK,
+    "src_copurchase": 0.0,
     "src_repeat": 0.0,
     "src_popular": 0.0,
     "item_cnt_7d": 0.0,
@@ -88,6 +95,9 @@ CANDIDATE_SIGNALS: tuple[str, ...] = (
     "tt_score",
     "tt_rank",
     "src_two_tower",
+    "co_score",
+    "co_rank",
+    "src_copurchase",
     "src_repeat",
     "src_popular",
 )

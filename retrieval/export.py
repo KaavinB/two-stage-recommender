@@ -451,6 +451,7 @@ def export_artifacts(
         "hist_len": hist_len,
         "n_items": len(item_ids),
         "dim": model.config["dim"],
+        "recency_decay": model.config["recency_decay"],
         "metrics": evaluate_retrieval_model(
             model.user_tower, index, eval_split, user_ages, k, hist_len, batch_size, device
         ),

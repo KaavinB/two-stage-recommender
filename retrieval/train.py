@@ -2,7 +2,11 @@
 
 Usage: ``python -m retrieval.train --data-dir data --output-dir artifacts/retrieval
 [--epochs 5 --batch-size 4096 --dim 64 --temperature 0.05 --hist-len 20 --no-logq]
+[--recency-decay 0.85 --recency-half-life-days 90]
 [--tracking-uri sqlite:///mlflow.db | --no-mlflow] [--register-model NAME] [--sweep]``
+
+``--recency-decay`` weights the user tower's pooled history towards newer purchases and
+``--recency-half-life-days`` weights each training example's loss by how recent it is.
 """
 
 from __future__ import annotations
@@ -82,6 +86,14 @@ SWEEP_GRID: dict[str, tuple[Any, ...]] = {
 
 @dataclass(frozen=True)
 class TrainConfig:
+    """Training hyperparameters.
+
+    ``recency_decay`` (in (0, 1]) weights the user tower's history pooling towards newer
+    purchases; 1 is a plain mean. ``recency_half_life_days`` weights each example's loss by
+    ``0.5 ** (days before the end of the training window / half-life)``; None weighs every
+    example equally.
+    """
+
     dim: int = 64
     temperature: float = 0.05
     hist_len: int = HISTORY_LEN
@@ -93,6 +105,8 @@ class TrainConfig:
     seed: int = 42
     eval_k: int = 100
     device: str = "auto"
+    recency_decay: float = 1.0
+    recency_half_life_days: float | None = None
 
     def __post_init__(self) -> None:
         problems = [
@@ -106,6 +120,12 @@ class TrainConfig:
                 ("weight_decay", self.weight_decay >= 0, "non-negative"),
                 ("epochs", self.epochs >= 1, "positive"),
                 ("eval_k", self.eval_k >= 1, "positive"),
+                ("recency_decay", 0 < self.recency_decay <= 1, "in (0, 1]"),
+                (
+                    "recency_half_life_days",
+                    self.recency_half_life_days is None or self.recency_half_life_days > 0,
+                    "positive or None",
+                ),
             )
             if not ok
         ]
@@ -165,23 +185,33 @@ def _train_epoch(
     examples: RetrievalExamples,
     item_cats: torch.Tensor,
     log_q: torch.Tensor | None,
+    sample_weights: np.ndarray | None,
     config: TrainConfig,
     epoch: int,
     device: torch.device,
 ) -> float:
-    """Mean per-example training loss over one shuffled pass."""
+    """Mean per-example training loss over one shuffled pass, weighted by ``sample_weights``
+    (one per example) when given."""
     model.train()
     total_loss = torch.zeros((), device=device)
-    for hist, age, target in examples.iter_batches(config.batch_size, seed=config.seed + epoch):
+    total_weight = (
+        len(examples) if sample_weights is None else float(sample_weights.sum(dtype=np.float64))
+    )
+    batches = examples.iter_batches(
+        config.batch_size, seed=config.seed + epoch, sample_weights=sample_weights
+    )
+    for hist, age, target, *weights in batches:
         hist, age, target = hist.to(device), age.to(device), target.to(device)
+        batch_weights = weights[0].to(device) if weights else None
         # item_cats row r describes item_idx r + 1.
         u, v = model(hist, age, target, item_cats[target - 1])
-        loss = in_batch_loss(u, v, target, log_q, config.temperature)
+        loss = in_batch_loss(u, v, target, log_q, config.temperature, batch_weights)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         optimizer.step()
-        total_loss += loss.detach() * len(target)
-    return total_loss.item() / len(examples)
+        batch_weight = len(target) if batch_weights is None else batch_weights.sum()
+        total_loss += loss.detach() * batch_weight
+    return total_loss.item() / total_weight
 
 
 def _validate(
@@ -241,7 +271,14 @@ def train_retrieval(
     user_ages = load_user_ages(data_dir)
     val = load_eval_split(data_dir, "val")
     log_q = compute_log_q(examples.target, n_items).to(device) if config.use_logq else None
-    model = TwoTowerModel(n_items, metadata["cat_sizes"], metadata["n_age_buckets"], config.dim)
+    sample_weights = examples.recency_weights(config.recency_half_life_days)
+    model = TwoTowerModel(
+        n_items,
+        metadata["cat_sizes"],
+        metadata["n_age_buckets"],
+        config.dim,
+        recency_decay=config.recency_decay,
+    )
     model.to(device)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=config.lr, weight_decay=config.weight_decay
@@ -259,7 +296,15 @@ def train_retrieval(
         best: dict[str, float] | None = None
         for epoch in range(1, config.epochs + 1):
             train_loss = _train_epoch(
-                model, optimizer, examples, item_cats_device, log_q, config, epoch, device
+                model,
+                optimizer,
+                examples,
+                item_cats_device,
+                log_q,
+                sample_weights,
+                config,
+                epoch,
+                device,
             )
             val_metrics = _validate(model, item_ids, item_cats, val, user_ages, config, device)
             record = {"epoch": epoch, "train_loss": train_loss} | val_metrics
@@ -274,6 +319,8 @@ def train_retrieval(
                     model,
                     extra_config={
                         "hist_len": config.hist_len,
+                        "recency_decay": config.recency_decay,
+                        "recency_half_life_days": config.recency_half_life_days,
                         "epoch": epoch,
                         "train_config": asdict(config),
                         "val_metrics": val_metrics,
@@ -413,6 +460,18 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--temperature", type=float, default=defaults.temperature)
     parser.add_argument("--hist-len", type=int, default=defaults.hist_len)
     parser.add_argument("--no-logq", action="store_true", help="disable the logQ correction")
+    parser.add_argument(
+        "--recency-decay",
+        type=float,
+        default=defaults.recency_decay,
+        help="history pooling weight decay per position, in (0, 1]; 1 is a plain mean",
+    )
+    parser.add_argument(
+        "--recency-half-life-days",
+        type=float,
+        default=defaults.recency_half_life_days,
+        help="halve an example's loss weight every this many days before the window end",
+    )
     parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
     parser.add_argument("--lr", type=float, default=defaults.lr)
     parser.add_argument("--weight-decay", type=float, default=defaults.weight_decay)
@@ -442,6 +501,8 @@ def main(argv: list[str] | None = None) -> None:
         epochs=args.epochs,
         seed=args.seed,
         device=args.device,
+        recency_decay=args.recency_decay,
+        recency_half_life_days=args.recency_half_life_days,
     )
     tracking_uri = None if args.no_mlflow else args.tracking_uri
     if args.sweep:

@@ -5,6 +5,9 @@ in ``SERVING_BUNDLE_DIR`` (default ``artifacts/serving``). When ``MLFLOW_TRACKIN
 ``MLFLOW_RETRIEVAL_MODEL`` and ``MLFLOW_RANKER_MODEL`` are all set, it serves the bundle's
 feature store with both models from the MLflow Model Registry instead, at the latest versions
 unless ``MLFLOW_RETRIEVAL_VERSION`` or ``MLFLOW_RANKER_VERSION`` pin one.
+
+Endpoints: ``GET /recommend/{customer_id}?k=10[&include_timings=true]``,
+``GET /customers/sample?limit=12``, ``GET /health`` and ``GET /``, a self-contained demo page.
 """
 
 import os
@@ -14,18 +17,30 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from serving.artifacts import ArtifactStore
+from serving.artifacts import MAX_SAMPLE_CUSTOMERS, ArtifactStore
 
 DEFAULT_BUNDLE_DIR = "artifacts/serving"
 MAX_K = 100
+DEFAULT_SAMPLE_LIMIT = 12
+DEMO_PAGE = Path(__file__).with_name("demo.html")
 
 
 class RecommendationResponse(BaseModel):
+    """``timings_ms`` holds the latency of every request step that ran plus ``total``; it is
+    left out of the response unless requested."""
+
     customer_id: str
     items: list[str]
     source: Literal["ranked", "popular"]
+    timings_ms: dict[str, float] | None = None
+
+
+class CustomerSample(BaseModel):
+    warm: list[str]
+    cold_start: list[str]
 
 
 def load_store_from_env(environ: Mapping[str, str] | None = None) -> ArtifactStore:
@@ -65,20 +80,42 @@ def create_app(store: ArtifactStore | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title="Two-stage recommender", lifespan=lifespan)
+    demo_page = DEMO_PAGE.read_text(encoding="utf-8")
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def demo() -> HTMLResponse:
+        return HTMLResponse(demo_page)
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/customers/sample", response_model=CustomerSample)
+    def sample_customers(
+        request: Request,
+        limit: int = Query(default=DEFAULT_SAMPLE_LIMIT, ge=1, le=MAX_SAMPLE_CUSTOMERS),
+    ) -> CustomerSample:
+        return CustomerSample(**request.app.state.store.sample_customer_ids(limit))
+
     # A plain ``def`` endpoint runs in FastAPI's thread pool, so CPU-bound scoring never blocks
     # the event loop; the store is read-only and safe to share between those threads.
-    @app.get("/recommend/{customer_id}", response_model=RecommendationResponse)
+    @app.get(
+        "/recommend/{customer_id}",
+        response_model=RecommendationResponse,
+        response_model_exclude_none=True,
+    )
     def recommend(
-        customer_id: str, request: Request, k: int = Query(default=10, ge=1, le=MAX_K)
+        customer_id: str,
+        request: Request,
+        k: int = Query(default=10, ge=1, le=MAX_K),
+        include_timings: bool = Query(default=False),
     ) -> RecommendationResponse:
         result = request.app.state.store.recommend(customer_id, k)
         return RecommendationResponse(
-            customer_id=customer_id, items=result.items, source=result.source
+            customer_id=customer_id,
+            items=result.items,
+            source=result.source,
+            timings_ms=result.timings_ms if include_timings else None,
         )
 
     return app

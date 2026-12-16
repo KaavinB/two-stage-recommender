@@ -48,6 +48,20 @@ POPULARITY_LOOKBACK_DAYS = 7
 REPEAT_LOOKBACK_DAYS = 28
 POPULAR_TOP_K = 200
 
+# Item-item co-purchase graph of a snapshot: built from the last 28 days before its as-of date.
+COPURCHASE_LOOKBACK_DAYS = 28
+COPURCHASE_NEIGHBORS_PER_ITEM = 20
+# Each customer contributes only their newest distinct items, so one huge basket cannot blow up
+# the self-join that counts item pairs.
+COPURCHASE_MAX_USER_ITEMS = 20
+# Added to the cosine denominator so pairs of rarely bought items do not score highest.
+COPURCHASE_DAMPING = 5.0
+# Co-purchase candidates per customer, scored from the newest ``COPURCHASE_MAX_SEEDS`` distinct
+# items of their history; the seed at position p (0 = newest) weighs ``COPURCHASE_SEED_DECAY**p``.
+COPURCHASE_CANDIDATE_K = 40
+COPURCHASE_SEED_DECAY = 0.85
+COPURCHASE_MAX_SEEDS = 10
+
 ITEM_CAT_COLS: tuple[str, ...] = (
     "product_type_name",
     "colour_group_name",
@@ -138,6 +152,10 @@ class SnapshotPaths:
     @property
     def customer_stats(self) -> Path:
         return self.root / "customer_stats"
+
+    @property
+    def copurchase(self) -> Path:
+        return self.root / "copurchase"
 
 
 @dataclass(frozen=True)

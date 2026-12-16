@@ -6,6 +6,7 @@ import pytest
 from common.features import (
     ABLATION_EXCLUDE_FEATURES,
     BASE_SIGNAL_NAMES,
+    MISSING_CO_RANK,
     MISSING_DAYS_SINCE,
     MISSING_TT_RANK,
     RANKER_FEATURE_NAMES,
@@ -150,6 +151,9 @@ def test_ranker_feature_names_are_the_frozen_contract():
         "tt_score",
         "tt_rank",
         "src_two_tower",
+        "co_score",
+        "co_rank",
+        "src_copurchase",
         "src_repeat",
         "src_popular",
         "item_cnt_7d",
@@ -171,7 +175,7 @@ def test_ranker_feature_names_are_the_frozen_contract():
         "ci_same_product_type_cnt",
         "ci_same_colour_group_cnt",
     )
-    assert set(ABLATION_EXCLUDE_FEATURES) <= set(RANKER_FEATURE_NAMES)
+    assert ABLATION_EXCLUDE_FEATURES == ("tt_score", "tt_rank", "src_two_tower")
 
 
 def test_compute_item_trend_compares_last_week_with_average_week():
@@ -185,6 +189,9 @@ SIGNALS = {
     "tt_score": 0.5,
     "tt_rank": 3,
     "src_two_tower": 1,
+    "co_score": 0.25,
+    "co_rank": 2,
+    "src_copurchase": 1,
     "src_repeat": 0,
     "src_popular": 1,
     "item_cnt_7d": 8,
@@ -222,15 +229,18 @@ def test_build_feature_matrix_fills_missing_signals_with_sentinels():
     row = dict(zip(RANKER_FEATURE_NAMES, build_feature_matrix(signals)[0].tolist(), strict=True))
 
     assert row["tt_rank"] == MISSING_TT_RANK
+    assert row["co_rank"] == MISSING_CO_RANK
     assert row["cust_days_since_last"] == MISSING_DAYS_SINCE
     assert row["ci_days_since_last"] == MISSING_DAYS_SINCE
     assert row["item_trend_7d_28d"] == 0.0
     assert math.isnan(row["tt_score"])
+    assert math.isnan(row["co_score"])
     assert math.isnan(row["item_mean_price"])
     assert math.isnan(row["cust_mean_price"])
     assert math.isnan(row["cust_online_share"])
     zero_filled = [
         "src_two_tower",
+        "src_copurchase",
         "src_repeat",
         "src_popular",
         "item_cnt_7d",

@@ -103,7 +103,9 @@ def build_candidate_features(
 ) -> DataFrame:
     """``customer_idx``, ``item_idx``, ``label`` and every base signal of each candidate row.
 
-    ``item_stats`` and ``customer_stats`` must come from the snapshot built as of ``as_of``.
+    The candidate signals (``CANDIDATE_SIGNALS``: two-tower and co-purchase scores and ranks
+    and every source flag) are copied from ``candidates``; ``item_stats`` and
+    ``customer_stats`` must come from the snapshot built as of ``as_of``.
     Signals a candidate has no data for (a cold-start customer, an item never bought, ...) are
     left null for ``build_feature_matrix`` to fill.
     """

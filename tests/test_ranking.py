@@ -3,6 +3,7 @@ import math
 import shutil
 import subprocess
 import sys
+from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -14,7 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from common.config import TARGET_WEEKS, DataPaths
+from common.config import COPURCHASE_CANDIDATE_K, TARGET_WEEKS, DataPaths
 from common.features import (
     ABLATION_EXCLUDE_FEATURES,
     ATTRIBUTE_AFFINITIES,
@@ -34,6 +35,7 @@ from ranking.candidates import (
     blend_candidates,
     generate_candidates_for_week,
 )
+from ranking.copurchase import load_copurchase_graph, score_copurchase
 from ranking.features import (
     CANDIDATE_SIGNALS,
     RankerSplit,
@@ -51,6 +53,7 @@ from ranking.train import (
     xgboost_threads,
 )
 from ranking.train import main as train_main
+from retrieval.dataset import load_metadata
 from retrieval.train import TrainConfig, train_retrieval
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -87,7 +90,8 @@ def read_rows(path):
 
 
 def sources(record):
-    return record.src_two_tower, record.src_repeat, record.src_popular
+    """The record's source flags in candidate order: two-tower, co-purchase, repeat, popular."""
+    return record.src_two_tower, record.src_copurchase, record.src_repeat, record.src_popular
 
 
 def test_blend_orders_two_tower_then_new_repeat_then_new_popular_items():
@@ -107,11 +111,11 @@ def test_blend_flags_every_source_that_produced_an_item():
     )
 
     assert {record.item_idx: sources(record) for record in records} == {
-        5: (1, 0, 1),
-        7: (1, 1, 0),
-        3: (1, 0, 1),
-        11: (0, 1, 1),
-        12: (0, 0, 1),
+        5: (1, 0, 0, 1),
+        7: (1, 0, 1, 0),
+        3: (1, 0, 0, 1),
+        11: (0, 0, 1, 1),
+        12: (0, 0, 0, 1),
     }
 
 
@@ -133,8 +137,8 @@ def test_blend_keeps_first_score_of_repeated_two_tower_item_and_drops_padding():
     )
 
     assert [(r.item_idx, r.tt_score, r.tt_rank, sources(r)) for r in records] == [
-        (5, 0.9, 1.0, (1, 0, 0)),
-        (7, 0.7, 2.0, (1, 0, 1)),
+        (5, 0.9, 1.0, (1, 0, 0, 0)),
+        (7, 0.7, 2.0, (1, 0, 0, 1)),
     ]
 
 
@@ -142,8 +146,123 @@ def test_blend_gives_cold_start_customer_only_unscored_popular_items():
     records = blend_candidates([], repeat_items=[], popular_items=list(range(1, 41)))
 
     assert [record.item_idx for record in records] == list(range(1, POPULAR_CANDIDATE_K + 1))
-    assert {sources(record) for record in records} == {(0, 0, 1)}
+    assert {sources(record) for record in records} == {(0, 0, 0, 1)}
     assert all(math.isnan(r.tt_score) and math.isnan(r.tt_rank) for r in records)
+    assert all(math.isnan(r.co_score) and math.isnan(r.co_rank) for r in records)
+
+
+def test_blend_puts_unseen_copurchase_items_between_two_tower_and_repeat_items():
+    records = blend_candidates(
+        [(5, 0.9), (7, 0.8)],
+        repeat_items=[7, 11, 9],
+        popular_items=[3, 12, 9],
+        copurchase_pairs=[(9, 0.6), (5, 0.5), (3, 0.4)],
+    )
+
+    assert [record.item_idx for record in records] == [5, 7, 9, 3, 11, 12]
+
+
+def test_blend_ranks_distinct_copurchase_items_and_flags_every_overlapping_source():
+    records = blend_candidates(
+        [(5, 0.9)],
+        repeat_items=[9],
+        popular_items=[3, 12],
+        copurchase_pairs=[(0, 0.7), (9, 0.6), (5, 0.5), (9, 0.45), (3, 0.4)],
+    )
+
+    by_item = {record.item_idx: record for record in records}
+    assert {
+        item: (record.co_score, record.co_rank, sources(record))
+        for item, record in by_item.items()
+        if item != 12
+    } == {
+        5: (0.5, 2.0, (1, 1, 0, 0)),
+        9: (0.6, 1.0, (0, 1, 1, 0)),
+        3: (0.4, 3.0, (0, 1, 0, 1)),
+    }
+    assert sources(by_item[12]) == (0, 0, 0, 1)
+    assert math.isnan(by_item[12].co_score) and math.isnan(by_item[12].co_rank)
+
+
+# (seed, neighbour, co_score, co_rank), deliberately not in rank order. Seed 2's neighbours tie.
+COPURCHASE_ROWS = [(2, 7, 0.3, 1), (1, 6, 0.2, 2), (1, 5, 0.4, 1), (2, 5, 0.3, 2), (3, 8, 0.9, 1)]
+COPURCHASE_TABLE_SCHEMA = pa.schema(
+    [
+        ("seed_item_idx", pa.int32()),
+        ("neighbor_item_idx", pa.int32()),
+        ("co_score", pa.float32()),
+        ("co_rank", pa.int32()),
+    ]
+)
+
+
+def write_copurchase(path, rows):
+    path.mkdir(parents=True)
+    columns = zip(*rows, strict=True) if rows else ([],) * 4
+    table = pa.table(dict(zip(COPURCHASE_TABLE_SCHEMA.names, columns, strict=True)))
+    pq.write_table(table.cast(COPURCHASE_TABLE_SCHEMA), path / "part-00000.parquet")
+    return path
+
+
+@pytest.fixture
+def copurchase_graph(tmp_path):
+    return load_copurchase_graph(write_copurchase(tmp_path / "copurchase", COPURCHASE_ROWS), 10)
+
+
+def test_copurchase_graph_lists_each_seeds_neighbours_in_rank_order(copurchase_graph):
+    # Rows 0..10: seed 1 owns entries 0-1, seed 2 entries 2-3, seed 3 entry 4.
+    assert copurchase_graph.n_items == 10
+    assert copurchase_graph.offsets.tolist() == [0, 0, 2, 4, 5, 5, 5, 5, 5, 5, 5, 5]
+    assert copurchase_graph.neighbors.tolist() == [5, 6, 7, 5, 8]
+    assert copurchase_graph.scores.tolist() == pytest.approx([0.4, 0.2, 0.3, 0.3, 0.9])
+
+
+def test_score_copurchase_weights_each_seed_by_decay_to_its_position(copurchase_graph):
+    scored = score_copurchase(copurchase_graph, [1, 2], decay=0.5)
+
+    # Item 5 gets 0.4 from seed 1 and 0.5 * 0.3 from seed 2.
+    assert scored == [(5, pytest.approx(0.55)), (6, pytest.approx(0.2)), (7, pytest.approx(0.15))]
+
+
+def test_score_copurchase_breaks_score_ties_by_item_idx(copurchase_graph):
+    assert score_copurchase(copurchase_graph, [2]) == [
+        (5, pytest.approx(0.3)),
+        (7, pytest.approx(0.3)),
+    ]
+
+
+def test_score_copurchase_uses_the_first_distinct_seeds_and_keeps_the_top_k(copurchase_graph):
+    scored = score_copurchase(copurchase_graph, [0, 1, 1, 2, 3], k=2, decay=0.5, max_seeds=2)
+
+    # Padding and the repeated 1 are skipped, so seeds are 1 and 2; seed 3 is past max_seeds.
+    assert scored == [(5, pytest.approx(0.55)), (6, pytest.approx(0.2))]
+
+
+@pytest.mark.parametrize("seed_items", [[], [0, 0], [4]], ids=["cold-start", "padding", "no-pairs"])
+def test_score_copurchase_without_known_pairs_gives_no_candidates(copurchase_graph, seed_items):
+    assert score_copurchase(copurchase_graph, seed_items) == []
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"seed_items": [11]}, {"seed_items": [1], "k": -1}, {"seed_items": [1], "decay": 0.0}],
+    ids=["seed-outside-catalogue", "negative-k", "zero-decay"],
+)
+def test_score_copurchase_rejects_invalid_arguments(copurchase_graph, kwargs):
+    with pytest.raises(ValueError):
+        score_copurchase(copurchase_graph, **kwargs)
+
+
+def test_copurchase_graph_rejects_a_repeated_pair(tmp_path):
+    path = write_copurchase(tmp_path / "copurchase", [(1, 5, 0.4, 1), (1, 5, 0.3, 2)])
+
+    with pytest.raises(ValueError, match="unique"):
+        load_copurchase_graph(path, 10)
+
+
+def test_missing_copurchase_table_names_the_backfill_command(tmp_path):
+    with pytest.raises(FileNotFoundError, match="--only-copurchase"):
+        load_copurchase_graph(tmp_path / "copurchase", 10)
 
 
 class FirstColumnScorer:
@@ -244,6 +363,9 @@ def canary_data(spark, tmp_path_factory):
             "tt_score": [math.nan] * len(CANARY_CANDIDATES),
             "tt_rank": [math.nan] * len(CANARY_CANDIDATES),
             "src_two_tower": [0] * len(CANARY_CANDIDATES),
+            "co_score": [math.nan] * len(CANARY_CANDIDATES),
+            "co_rank": [math.nan] * len(CANARY_CANDIDATES),
+            "src_copurchase": [0] * len(CANARY_CANDIDATES),
             "src_repeat": [0] * len(CANARY_CANDIDATES),
             "src_popular": [1] * len(CANARY_CANDIDATES),
             "label": [label for _, _, label in CANARY_CANDIDATES],
@@ -363,10 +485,46 @@ def test_candidates_cover_every_customer_and_cold_start_gets_only_popular(
     assert cold_start
     assert pipeline["candidate_metrics"][split]["n_cold_start"] == len(cold_start)
     assert {row["customer_idx"] for row in cold_rows} == cold_start
-    assert {(row["src_two_tower"], row["src_repeat"], row["src_popular"]) for row in cold_rows} == {
-        (0, 0, 1)
-    }
+    assert {
+        (row["src_two_tower"], row["src_copurchase"], row["src_repeat"], row["src_popular"])
+        for row in cold_rows
+    } == {(0, 0, 0, 1)}
     assert all(math.isnan(row["tt_score"]) and math.isnan(row["tt_rank"]) for row in cold_rows)
+    assert all(math.isnan(row["co_score"]) and math.isnan(row["co_rank"]) for row in cold_rows)
+
+
+@pytest.mark.parametrize("split", ["val", "test"])
+def test_copurchase_candidates_are_the_scored_neighbours_of_each_customers_history(
+    pipeline, fixture_data, split
+):
+    snapshot = fixture_data.snapshot(split)
+    graph = load_copurchase_graph(
+        snapshot.copurchase, load_metadata(fixture_data.data_dir)["n_items"]
+    )
+    histories = load_user_histories(snapshot, "hist")
+    rows = read_rows(pipeline["candidates_dir"] / split)
+    copurchase_rows = sorted(
+        (row for row in rows if row["src_copurchase"]),
+        key=lambda row: (row["customer_idx"], row["co_rank"]),
+    )
+    offline = defaultdict(list)
+    for row in copurchase_rows:
+        offline[row["customer_idx"]].append((row["item_idx"], row["co_score"], row["co_rank"]))
+
+    expected = {
+        customer: [
+            (item, float(np.float32(score)), float(rank))
+            for rank, (item, score) in enumerate(
+                score_copurchase(graph, histories.get(customer, [])), 1
+            )
+        ]
+        for customer in load_ground_truth(snapshot)
+    }
+
+    assert dict(offline) == {customer: pairs for customer, pairs in expected.items() if pairs}
+    assert offline
+    assert any(row["src_copurchase"] and not row["src_two_tower"] for row in rows)
+    assert pipeline["candidate_metrics"][split]["copurchase_k"] == COPURCHASE_CANDIDATE_K
 
 
 @pytest.mark.parametrize("split", list(TARGET_WEEKS))
@@ -388,6 +546,7 @@ def test_candidate_recall_is_share_of_purchases_found_by_the_blend(pipeline, fix
     metrics = pipeline["candidate_metrics"][split]
     source_recalls = [
         metrics["two_tower_recall"],
+        metrics["copurchase_recall"],
         metrics["repeat_recall"],
         metrics["popular_recall"],
     ]
@@ -508,6 +667,10 @@ def test_serving_assembly_reproduces_offline_ranker_features(
         zip(offline.customer_idx.tolist(), offline.item_idx.tolist(), strict=True)
     )
     np.testing.assert_allclose(offline.X, serving_X, rtol=1e-5, equal_nan=True)
+    co_columns = [RANKER_FEATURE_NAMES.index(n) for n in ("co_score", "co_rank", "src_copurchase")]
+    assert serving_X.shape[1] == len(RANKER_FEATURE_NAMES) == 26
+    np.testing.assert_array_equal(offline.X[:, co_columns], serving_X[:, co_columns])
+    assert (offline.X[:, RANKER_FEATURE_NAMES.index("src_copurchase")] == 1).any()
 
 
 @pytest.fixture(scope="module")
@@ -563,7 +726,7 @@ def test_ablation_ranker_drops_exactly_the_two_tower_features(
     ablation = load_ranker(trained_ranker["model_dir"] / "ranker_ablation.json")
 
     assert ablation.get_booster().feature_names == ABLATION_NAMES
-    assert len(ABLATION_NAMES) == 20
+    assert len(ABLATION_NAMES) == 23
     assert score_and_evaluate(ablation, split, ground_truth, popular, indices) == pytest.approx(
         trained_ranker["metadata"]["ablation"]["val_metrics"]
     )

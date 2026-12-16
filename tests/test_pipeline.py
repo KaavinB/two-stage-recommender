@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from common.config import (
+    COPURCHASE_DAMPING,
     HISTORY_LEN,
     ITEM_CAT_COLS,
     ITEM_CAT_IDX_COLS,
@@ -24,7 +25,7 @@ from evaluation.evaluate import main as evaluate_main
 from evaluation.evaluate import run_evaluation
 from pipelines import spark_session
 from pipelines.examples import build_retrieval_examples
-from pipelines.features import build_snapshot
+from pipelines.features import build_copurchase, build_snapshot
 from pipelines.history import daily_baskets
 from pipelines.prepare import age_bucket_expr, run_prepare
 from pipelines.spark_session import ensure_compatible_java_home, java_major_version
@@ -242,6 +243,63 @@ def test_examples_and_snapshot_build_identical_history(spark):
 
     assert len(example["hist"]) == HISTORY_LEN
     assert snapshot.user_history.first()["hist"] == example["hist"]
+
+
+def copurchase_rows(spark, purchases, as_of=date(2020, 9, 9)):
+    """``build_copurchase`` of (customer_idx, item_idx, t_dat) purchases, keyed by
+    (seed, neighbour)."""
+    interactions = spark.createDataFrame(
+        [(*purchase, 0.01, 1) for purchase in purchases],
+        "customer_idx INT, item_idx INT, t_dat DATE, price FLOAT, channel INT",
+    )
+    return {
+        (row["seed_item_idx"], row["neighbor_item_idx"]): (row["co_score"], row["co_rank"])
+        for row in build_copurchase(interactions, as_of).collect()
+    }
+
+
+def test_copurchase_score_is_damped_cosine_and_ties_rank_by_item_idx(spark):
+    day = date(2020, 9, 1)
+    baskets = {1: [10, 11], 2: [10, 11], 3: [10, 12], 4: [10, 13]}
+    purchases = [(customer, item, day) for customer, items in baskets.items() for item in items]
+
+    rows = copurchase_rows(spark, purchases)
+
+    # Item 10 has 4 buyers, item 11 two, items 12 and 13 one each.
+    strong = 2 / (math.sqrt(4 * 2) + COPURCHASE_DAMPING)
+    weak = 1 / (math.sqrt(4 * 1) + COPURCHASE_DAMPING)
+    assert rows == {
+        (10, 11): (pytest.approx(strong, rel=1e-6), 1),
+        (10, 12): (pytest.approx(weak, rel=1e-6), 2),
+        (10, 13): (pytest.approx(weak, rel=1e-6), 3),
+        (11, 10): (pytest.approx(strong, rel=1e-6), 1),
+        (12, 10): (pytest.approx(weak, rel=1e-6), 1),
+        (13, 10): (pytest.approx(weak, rel=1e-6), 1),
+    }
+
+
+def test_copurchase_counts_only_each_customers_twenty_newest_distinct_items(spark):
+    # 21 distinct items: 200 is the newest, then 101..120 on one day, kept in item_idx order.
+    purchases = [(1, item, date(2020, 9, 1)) for item in range(101, 121)]
+    purchases.append((1, 200, date(2020, 9, 5)))
+
+    rows = copurchase_rows(spark, purchases)
+
+    assert {seed for seed, _ in rows} == {200, *range(101, 120)}
+
+
+def test_copurchase_keeps_each_items_twenty_best_neighbours(spark):
+    day = date(2020, 9, 1)
+    purchases = [(1, item, day) for item in range(1, 21)]
+    purchases += [(2, item, day) for item in (1, 21, 22)]
+
+    rows = copurchase_rows(spark, purchases)
+
+    # Item 1's 21 neighbours all score the same, so the lowest item_idx values are kept.
+    neighbours = sorted(
+        (rank, neighbour) for (seed, neighbour), (_, rank) in rows.items() if seed == 1
+    )
+    assert neighbours == list(enumerate(range(2, 22), start=1))
 
 
 @pytest.mark.parametrize("week", ["val", "test"])

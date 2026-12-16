@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -17,16 +18,24 @@ import torch
 import xgboost as xgb
 from fastapi.testclient import TestClient
 
-from common.config import SERVING_AS_OF_DATE, SERVING_SNAPSHOT, DataPaths
-from common.features import MISSING_ATTRIBUTE_IDX, RANKER_FEATURE_NAMES, build_feature_matrix
+from common.config import COPURCHASE_CANDIDATE_K, SERVING_AS_OF_DATE, SERVING_SNAPSHOT, DataPaths
+from common.features import (
+    CANDIDATE_SIGNALS,
+    MISSING_ATTRIBUTE_IDX,
+    RANKER_FEATURE_NAMES,
+    build_feature_matrix,
+)
 from common.tracking import mlflow_run
 from evaluation.baselines import load_popular_items, load_user_histories, top_up
+from evaluation.charts import generate_charts
+from evaluation.charts import main as charts_main
 from ranking.candidates import (
     CANDIDATE_SCHEMA,
     POPULAR_CANDIDATE_K,
     TWO_TOWER_K,
     blend_candidates,
 )
+from ranking.copurchase import load_copurchase_graph, score_copurchase
 from ranking.features import build_candidate_features, export_serving_affinities, load_ranker_split
 from ranking.ranker import model_feature_indices, xgboost_threads
 from ranking.train import (
@@ -36,7 +45,7 @@ from ranking.train import (
     rank_candidates,
     register_ranker_model,
 )
-from retrieval.dataset import load_user_ages
+from retrieval.dataset import load_metadata, load_user_ages
 from retrieval.export import load_faiss_index, retrieve_two_tower_scores
 from retrieval.model import UserTower, load_user_tower_artifact
 from retrieval.train import TrainConfig, register_retrieval_model, train_retrieval
@@ -77,7 +86,7 @@ with TestClient(create_app()) as client:
 print(json.dumps(response.json()))
 """
 # Packages the serving image does not install (or copy): requirements-serving.txt and Dockerfile.
-NOT_IN_SERVING_IMAGE = ("pyspark", "pandas", "sklearn", "pipelines")
+NOT_IN_SERVING_IMAGE = ("pyspark", "pandas", "sklearn", "matplotlib", "pipelines")
 
 
 @contextmanager
@@ -153,27 +162,26 @@ def offline(spark, serving_data, retrieval_dir, tmp_path_factory):
     ages = load_user_ages(serving_data.data_dir)
     user_tower, config = load_user_tower_artifact(retrieval_dir / "user_tower.pt")
     index = load_faiss_index(retrieval_dir / "faiss_flat.index")
+    graph = load_copurchase_graph(
+        snapshot.copurchase, load_metadata(serving_data.data_dir)["n_items"]
+    )
     candidates = {}
     for customer in sorted(customer for customer, hist in histories.items() if hist):
         pairs = retrieve_two_tower_scores(
             user_tower, index, histories, ages, [customer], TWO_TOWER_K, config["hist_len"]
         )[customer]
         candidates[customer] = blend_candidates(
-            pairs, repeat_items.get(customer, []), popular, POPULAR_CANDIDATE_K
+            pairs,
+            repeat_items.get(customer, []),
+            popular,
+            POPULAR_CANDIDATE_K,
+            score_copurchase(graph, histories[customer], k=COPURCHASE_CANDIDATE_K),
         )
 
     root = tmp_path_factory.mktemp("offline")
     rows = [
-        {
-            "customer_idx": customer,
-            "item_idx": record.item_idx,
-            "tt_score": record.tt_score,
-            "tt_rank": record.tt_rank,
-            "src_two_tower": record.src_two_tower,
-            "src_repeat": record.src_repeat,
-            "src_popular": record.src_popular,
-            "label": 0,
-        }
+        {"customer_idx": customer, "item_idx": record.item_idx, "label": 0}
+        | {name: getattr(record, name) for name in CANDIDATE_SIGNALS}
         for customer, records in candidates.items()
         for record in records
     ]
@@ -339,6 +347,44 @@ def test_out_of_range_k_is_rejected(client, warm_customer_ids, k):
     assert response.status_code == 422
 
 
+def candidate_signals(records):
+    """``[len(records), 1 + len(CANDIDATE_SIGNALS)]``: each record's item and candidate signals."""
+    return np.array(
+        [
+            [record.item_idx, *(getattr(record, name) for name in CANDIDATE_SIGNALS)]
+            for record in records
+        ],
+        dtype=np.float64,
+    )
+
+
+def test_online_candidates_and_all_26_features_match_offline_bit_for_bit(
+    store, offline, customer_ids
+):
+    online_candidates = {}
+    for customer in offline["candidates"]:
+        found = store.lookup_customer(customer_ids[customer])
+        two_tower_pairs = store.retrieve(store.user_vector(found.hist, found.age_bucket))
+        online_candidates[customer] = store.blend(two_tower_pairs, customer, found.hist)
+
+    online_X = np.vstack(
+        [
+            store.build_features(customer, sorted(records, key=lambda record: record.item_idx))
+            for customer, records in online_candidates.items()
+        ]
+    )
+
+    for customer, records in online_candidates.items():
+        np.testing.assert_array_equal(
+            candidate_signals(records), candidate_signals(offline["candidates"][customer])
+        )
+    assert online_X.shape == (len(offline["split"].y), 26)
+    np.testing.assert_array_equal(online_X, offline["split"].X)
+    assert any(
+        record.src_copurchase for records in online_candidates.values() for record in records
+    )
+
+
 def test_online_features_match_offline_spark_features(store, offline):
     split = offline["split"]
     online = np.vstack(
@@ -463,6 +509,14 @@ def test_bundle_metadata_describes_snapshot_and_models(bundle_dir, serving_data,
     assert metadata["hist_len"] == RETRIEVAL_CONFIG.hist_len
     assert metadata["feature_names"] == list(RANKER_FEATURE_NAMES)
     assert metadata["ranker_source"] == str(ranking_dir)
+    copurchase = read_rows(serving_data.snapshot(SERVING_SNAPSHOT).copurchase)
+    assert metadata["candidate_sources"] == {
+        "two_tower_k": TWO_TOWER_K,
+        "copurchase_k": COPURCHASE_CANDIDATE_K,
+        "popular_k": POPULAR_CANDIDATE_K,
+    }
+    assert metadata["n_copurchase_edges"] == len(copurchase) > 0
+    assert metadata["n_copurchase_seed_items"] == len({row["seed_item_idx"] for row in copurchase})
 
 
 def test_export_requires_the_serving_affinity_tables(
@@ -475,6 +529,76 @@ def test_export_requires_the_serving_affinity_tables(
     with pytest.raises(FileNotFoundError, match="export-serving-affinities"):
         export_serving_bundle(data_dir, tmp_path / "bundle", retrieval_dir, ranking_dir)
     assert not (tmp_path / "bundle").exists()
+
+
+def test_export_requires_the_serving_copurchase_table(
+    serving_data, retrieval_dir, ranking_dir, tmp_path
+):
+    data_dir = tmp_path / "data"
+    shutil.copytree(serving_data.data_dir, data_dir)
+    shutil.rmtree(DataPaths(data_dir).snapshot(SERVING_SNAPSHOT).copurchase)
+
+    with pytest.raises(FileNotFoundError, match="--only-copurchase"):
+        export_serving_bundle(data_dir, tmp_path / "bundle", retrieval_dir, ranking_dir)
+    assert not (tmp_path / "bundle").exists()
+
+
+def test_demo_page_is_self_contained_html_wired_to_the_api(client):
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "/customers/sample" in response.text
+    assert "include_timings=true" in response.text
+    assert "http://" not in response.text and "https://" not in response.text
+
+
+def test_customer_sample_lists_known_warm_and_cold_start_customers(
+    client, warm_customer_ids, customer_ids
+):
+    cold_start = set(customer_ids.values()) - set(warm_customer_ids)
+
+    first, second = client.get("/customers/sample"), client.get("/customers/sample")
+
+    body = first.json()
+    assert first.status_code == 200
+    assert body == second.json()
+    assert len(body["warm"]) == len(set(body["warm"])) == 12
+    assert set(body["warm"]) <= set(warm_customer_ids)
+    assert set(body["cold_start"]) == cold_start
+    assert {client.get(f"/recommend/{cid}").json()["source"] for cid in body["warm"]} == {"ranked"}
+    assert {client.get(f"/recommend/{cid}").json()["source"] for cid in body["cold_start"]} == {
+        "popular"
+    }
+
+
+@pytest.mark.parametrize("limit", [0, 51])
+def test_out_of_range_sample_limit_is_rejected(client, limit):
+    assert client.get("/customers/sample", params={"limit": limit}).status_code == 422
+
+
+def test_include_timings_reports_every_step_and_the_total_of_a_ranked_request(
+    client, warm_customer_ids
+):
+    url = f"/recommend/{warm_customer_ids[0]}"
+
+    timed = client.get(url, params={"k": 5, "include_timings": "true"}).json()
+    untimed = client.get(url, params={"k": 5}).json()
+
+    timings = timed["timings_ms"]
+    assert timed["source"] == "ranked"
+    assert list(timings) == [*REQUEST_STEPS, "total"]
+    assert min(timings.values()) >= 0
+    assert timings["total"] >= sum(timings[step] for step in REQUEST_STEPS)
+    assert "timings_ms" not in untimed
+    assert untimed["items"] == timed["items"]
+
+
+def test_popular_request_timings_cover_only_the_history_lookup(client):
+    body = client.get("/recommend/not-a-customer", params={"include_timings": "true"}).json()
+
+    assert body["source"] == "popular"
+    assert list(body["timings_ms"]) == ["lookup_history", "total"]
 
 
 def test_app_loads_the_bundle_named_by_the_environment(
@@ -621,3 +745,64 @@ def test_benchmark_reports_mean_p50_and_p95_of_every_step(bundle_dir, tmp_path, 
     assert steps["total"]["mean_ms"] >= sum(steps[name]["mean_ms"] for name in REQUEST_STEPS)
     assert report["n_requests"] == 20
     assert "| total |" in capsys.readouterr().out
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+CHART_SUMMARY = {
+    "test_ndcg_at_10": {
+        "values": {"Popularity": 0.0145, "Repeat + Pop": 0.0368, "Two-Stage": 0.0437},
+        "highlight": ["Two-Stage"],
+        "lift_reference": "Repeat + Pop",
+    },
+    "val_recall_at_100": {"values": {"dim=64": 0.0497, "Blended candidates": 0.1101}},
+    "step_latency": {
+        "lookup_history": {"p50_ms": 0.006, "p95_ms": 0.007},
+        "faiss_search": {"p50_ms": 0.84, "p95_ms": 0.9},
+        "total": {"p50_ms": 1.44, "p95_ms": 1.53},
+    },
+    "http_latency": {
+        "Local Uvicorn": {"p50_ms": 4, "p95_ms": 8, "p99_ms": 13, "requests_per_s": 158.0},
+        "Docker": {"p50_ms": 5, "p95_ms": 9, "p99_ms": 15, "requests_per_s": 150.0},
+    },
+}
+
+
+def png_size(path):
+    """``(width, height)`` from a PNG's IHDR chunk, after checking its signature."""
+    data = path.read_bytes()
+    assert data.startswith(PNG_SIGNATURE)
+    return struct.unpack(">II", data[16:24])
+
+
+def test_charts_cli_renders_results_and_latency_charts_at_200_dpi(tmp_path):
+    summary_path = tmp_path / "summary.json"
+    summary_path.write_text(json.dumps(CHART_SUMMARY))
+
+    charts_main(["--summary-json", str(summary_path), "--output-dir", str(tmp_path / "docs")])
+
+    assert png_size(tmp_path / "docs" / "results_comparison.png") == (2600, 1120)
+    assert png_size(tmp_path / "docs" / "latency_breakdown.png") == (2600, 1040)
+
+
+def test_charts_render_a_single_load_test_run(tmp_path):
+    summary = CHART_SUMMARY | {"http_latency": {"Docker": CHART_SUMMARY["http_latency"]["Docker"]}}
+
+    paths = generate_charts(summary, tmp_path)
+
+    assert [path.name for path in paths] == ["results_comparison.png", "latency_breakdown.png"]
+    assert all(png_size(path)[0] == 2600 for path in paths)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"test_ndcg_at_10": {"values": {"Popularity": 0.0145}, "highlight": ["Two-Stage"]}},
+        {"step_latency": {"faiss_search": {"p50_ms": 0.84, "p95_ms": 0.9}}},
+        {"http_latency": {}},
+    ],
+    ids=["unknown-highlight", "no-total-step", "no-load-test-run"],
+)
+def test_charts_reject_an_invalid_summary_before_writing(tmp_path, broken):
+    with pytest.raises(ValueError, match="invalid chart summary"):
+        generate_charts(CHART_SUMMARY | broken, tmp_path / "docs")
+    assert not (tmp_path / "docs").exists()

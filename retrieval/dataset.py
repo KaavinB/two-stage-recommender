@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections.abc import Iterator, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +20,10 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import torch
 
-from common.config import HISTORY_LEN, ITEM_CAT_IDX_COLS, DataPaths
+from common.config import HISTORY_LEN, ITEM_CAT_IDX_COLS, RETRIEVAL_TRAIN_WINDOW, DataPaths
 from common.mapping import PADDING_ITEM_IDX
+
+_EPOCH = date(1970, 1, 1)
 
 
 def _pad_ragged(
@@ -122,6 +125,8 @@ class RetrievalExamples:
     ``hist`` is ``[N, hist_len]`` int32 (newest first, right-padded with 0), ``age`` is ``[N]``
     int16 and ``target`` is ``[N]`` int32. A ``hist_len`` below ``HISTORY_LEN`` keeps each
     history's newest items, exactly as ``pad_histories`` truncates at inference time.
+    ``days_before_end`` is ``[N]`` int16: how many days each purchase precedes the last day of
+    ``RETRIEVAL_TRAIN_WINDOW`` (0 on that day, never negative).
     """
 
     def __init__(self, data_dir: Path, hist_len: int = HISTORY_LEN) -> None:
@@ -135,9 +140,11 @@ class RetrievalExamples:
         self.hist = np.empty((n_rows, hist_len), dtype=np.int32)
         self.age = np.empty(n_rows, dtype=np.int16)
         self.target = np.empty(n_rows, dtype=np.int32)
+        self.days_before_end = np.empty(n_rows, dtype=np.int16)
+        window_end = (date.fromisoformat(RETRIEVAL_TRAIN_WINDOW[1]) - _EPOCH).days
 
         offset = 0
-        for batch in dataset.to_batches(columns=["hist", "age_bucket", "target"]):
+        for batch in dataset.to_batches(columns=["hist", "age_bucket", "target", "t_dat"]):
             end = offset + batch.num_rows
             hist = batch.column("hist")
             if hist.null_count:
@@ -147,6 +154,10 @@ class RetrievalExamples:
             self.hist[offset:end] = _pad_ragged(values, lengths, hist_len, np.int32)
             self.age[offset:end] = _non_null_numpy(batch.column("age_bucket"), "age_bucket")
             self.target[offset:end] = _non_null_numpy(batch.column("target"), "target")
+            days = _non_null_numpy(pc.cast(batch.column("t_dat"), pa.int32()), "t_dat")
+            self.days_before_end[offset:end] = np.clip(
+                window_end - days.astype(np.int64), 0, np.iinfo(np.int16).max
+            )
             offset = end
         self._validate(load_metadata(data_dir))
 
@@ -164,19 +175,45 @@ class RetrievalExamples:
     def __len__(self) -> int:
         return len(self.target)
 
+    def recency_weights(self, half_life_days: float | None) -> np.ndarray | None:
+        """``[N]`` float32 weights that halve every ``half_life_days`` before the end of the
+        training window (1 for its last day), or None when ``half_life_days`` is None."""
+        if half_life_days is None:
+            return None
+        if not half_life_days > 0:
+            raise ValueError(f"half_life_days must be positive, got {half_life_days}")
+        return np.power(0.5, self.days_before_end / float(half_life_days)).astype(np.float32)
+
     def iter_batches(
-        self, batch_size: int, shuffle: bool = True, seed: int = 42, drop_last: bool = False
-    ) -> Iterator[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
-        """One epoch of ``(hist, age, target)`` int64 tensors; every example appears once."""
+        self,
+        batch_size: int,
+        shuffle: bool = True,
+        seed: int = 42,
+        drop_last: bool = False,
+        sample_weights: np.ndarray | None = None,
+    ) -> Iterator[tuple[torch.Tensor, ...]]:
+        """One epoch of ``(hist, age, target)`` int64 tensors; every example appears once.
+
+        With ``[N]`` ``sample_weights`` (e.g. ``recency_weights``) each batch also yields its
+        examples' weights as a float32 tensor: ``(hist, age, target, weights)``.
+        """
         if batch_size < 1:
             raise ValueError(f"batch_size must be positive, got {batch_size}")
         n_rows = len(self)
+        if sample_weights is not None and np.shape(sample_weights) != (n_rows,):
+            raise ValueError(
+                f"sample_weights must have shape ({n_rows},), got {np.shape(sample_weights)}"
+            )
         order = np.random.default_rng(seed).permutation(n_rows) if shuffle else np.arange(n_rows)
         stop = n_rows - n_rows % batch_size if drop_last else n_rows
         for start in range(0, stop, batch_size):
             rows = order[start : start + batch_size]
-            yield (
+            batch = (
                 torch.from_numpy(self.hist[rows].astype(np.int64)),
                 torch.from_numpy(self.age[rows].astype(np.int64)),
                 torch.from_numpy(self.target[rows].astype(np.int64)),
             )
+            if sample_weights is not None:
+                weights = np.asarray(sample_weights)[rows].astype(np.float32)
+                batch += (torch.from_numpy(weights),)
+            yield batch

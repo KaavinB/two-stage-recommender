@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-stage recommender demo</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #e2e5ea;
+    --text: #1b1f24;
+    --muted: #5f6b7a;
+    --accent: #2f6fdf;
+    --accent-soft: #e5eefc;
+    --warn: #a15c00;
+    --warn-soft: #fdf1de;
+    --error: #b42318;
+    --bar-track: #eef0f3;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418;
+      --surface: #1a1e24;
+      --border: #2c323b;
+      --text: #e6e9ee;
+      --muted: #9aa5b4;
+      --accent: #6b9cf5;
+      --accent-soft: #1f2d47;
+      --warn: #f0b45b;
+      --warn-soft: #3a2b14;
+      --error: #f97066;
+      --bar-track: #242a32;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.01em; }
+  h2 { margin: 0 0 12px; font-size: 15px; }
+  .subtitle { margin: 4px 0 24px; color: var(--muted); }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px;
+    margin-bottom: 16px;
+  }
+  form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+  .grow { flex: 1 1 320px; }
+  input {
+    font: inherit;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+  input#customer-id { font-family: var(--mono); font-size: 13px; width: 100%; }
+  input#k { width: 80px; }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    font: inherit;
+    cursor: pointer;
+    border-radius: 6px;
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: #fff;
+    padding: 8px 18px;
+    font-weight: 600;
+  }
+  button:disabled { opacity: 0.6; cursor: progress; }
+  .samples { display: grid; gap: 10px; margin-top: 16px; }
+  .sample-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .sample-row > span { width: 92px; font-size: 13px; color: var(--muted); }
+  .pill {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 10px;
+  }
+  .pill:hover { border-color: var(--accent); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .result-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .badge {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border-radius: 999px;
+    padding: 2px 10px;
+  }
+  .badge.ranked { color: var(--accent); background: var(--accent-soft); }
+  .badge.popular { color: var(--warn); background: var(--warn-soft); }
+  .note { color: var(--muted); font-size: 13px; margin: 0; }
+  .customer { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+  ol.items { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  ol.items li {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--bg);
+  }
+  .rank { color: var(--muted); font-size: 12px; width: 22px; text-align: right; }
+  .article { font-family: var(--mono); font-size: 14px; }
+  .bars { display: grid; gap: 10px; }
+  .bar-label { display: flex; justify-content: space-between; font-size: 13px; }
+  .bar-label .ms { font-family: var(--mono); color: var(--muted); }
+  .bar-track { height: 8px; border-radius: 4px; background: var(--bar-track); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; background: var(--accent); min-width: 2px; }
+  .totals { display: flex; gap: 24px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .total-value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .total-label { font-size: 12px; color: var(--muted); }
+  .error { color: var(--error); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Two-stage recommender</h1>
+  <p class="subtitle">Two-tower retrieval, co-purchase, repeat and popular candidates, ranked by XGBoost.</p>
+
+  <section class="card" aria-labelledby="request-title">
+    <h2 id="request-title">Request</h2>
+    <form id="request-form">
+      <label class="grow">Customer id
+        <input id="customer-id" name="customer_id" required autocomplete="off" spellcheck="false"
+               placeholder="Pick a sample below or paste a customer_id">
+      </label>
+      <label>Items (k)
+        <input id="k" name="k" type="number" min="1" max="50" value="10" required>
+      </label>
+      <button id="submit" type="submit">Recommend</button>
+    </form>
+    <div class="samples">
+      <div class="sample-row" id="warm-row"><span>Warm</span></div>
+      <div class="sample-row" id="cold-row"><span>Cold start</span></div>
+      <div class="sample-row" id="unknown-row"><span>Unknown</span></div>
+    </div>
+    <p class="note error" id="sample-error" hidden></p>
+  </section>
+
+  <p class="note error" id="request-error" role="alert" hidden></p>
+
+  <div class="grid" id="results" aria-live="polite" hidden>
+    <section class="card" aria-labelledby="items-title">
+      <div class="result-head">
+        <h2 id="items-title" style="margin: 0">Recommendations</h2>
+        <span class="badge" id="source"></span>
+      </div>
+      <p class="customer" id="result-customer"></p>
+      <p class="note" id="source-note"></p>
+      <ol class="items" id="items"></ol>
+    </section>
+    <section class="card" aria-labelledby="latency-title">
+      <h2 id="latency-title">Latency by step (server)</h2>
+      <div class="bars" id="bars"></div>
+      <div class="totals">
+        <div>
+          <div class="total-value" id="total-ms"></div>
+          <div class="total-label">Server total</div>
+        </div>
+        <div>
+          <div class="total-value" id="round-trip-ms"></div>
+          <div class="total-label">Browser round trip</div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+  "use strict";
+  const STEP_LABELS = {
+    lookup_history: "1. Lookup history",
+    user_tower: "2. User tower",
+    faiss_search: "3. FAISS search",
+    blend_candidates: "4. Blend candidates",
+    build_features: "5. Build features",
+    rank_and_sort: "6. Rank & sort",
+  };
+  const UNKNOWN_CUSTOMER_ID = "unknown-customer-id";
+  const SOURCE_NOTES = {
+    ranked: "Candidates from all four sources, ranked by the XGBoost model.",
+    popular: "Unknown or cold-start customer: last week's best sellers.",
+  };
+
+  const byId = (id) => document.getElementById(id);
+  const form = byId("request-form");
+  const customerInput = byId("customer-id");
+  const kInput = byId("k");
+
+  function showError(element, message) {
+    element.textContent = message;
+    element.hidden = !message;
+  }
+
+  function shortId(id) {
+    return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-6)}` : id;
+  }
+
+  function addPill(rowId, customerId) {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "pill";
+    pill.textContent = shortId(customerId);
+    pill.title = customerId;
+    pill.addEventListener("click", () => {
+      customerInput.value = customerId;
+      recommend();
+    });
+    byId(rowId).append(pill);
+  }
+
+  function addNote(rowId, text) {
+    const note = document.createElement("em");
+    note.className = "note";
+    note.textContent = text;
+    byId(rowId).append(note);
+  }
+
+  async function loadSamples() {
+    addPill("unknown-row", UNKNOWN_CUSTOMER_ID);
+    try {
+      const response = await fetch("/customers/sample?limit=6");
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const sample = await response.json();
+      sample.warm.forEach((id) => addPill("warm-row", id));
+      sample.cold_start.slice(0, 2).forEach((id) => addPill("cold-row", id));
+      if (!sample.warm.length) addNote("warm-row", "none in this bundle");
+      if (!sample.cold_start.length) addNote("cold-row", "none in this bundle");
+    } catch (error) {
+      showError(byId("sample-error"), `Could not load sample customers (${error.message}).`);
+    }
+  }
+
+  function renderItems(items) {
+    const list = byId("items");
+    list.replaceChildren(...items.map((articleId, index) => {
+      const item = document.createElement("li");
+      const rank = document.createElement("span");
+      rank.className = "rank";
+      rank.textContent = String(index + 1);
+      const article = document.createElement("span");
+      article.className = "article";
+      article.textContent = articleId;
+      item.append(rank, article);
+      return item;
+    }));
+  }
+
+  function renderTimings(timings, roundTripMs) {
+    const steps = Object.keys(STEP_LABELS).filter((step) => step in timings);
+    const total = timings.total ?? steps.reduce((sum, step) => sum + timings[step], 0);
+    const scale = Math.max(total, ...steps.map((step) => timings[step])) || 1;
+    byId("bars").replaceChildren(...steps.map((step) => {
+      const row = document.createElement("div");
+      const label = document.createElement("div");
+      label.className = "bar-label";
+      const name = document.createElement("span");
+      name.textContent = STEP_LABELS[step];
+      const ms = document.createElement("span");
+      ms.className = "ms";
+      ms.textContent = `${timings[step].toFixed(3)} ms`;
+      label.append(name, ms);
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const fill = document.createElement("div");
+      fill.className = "bar-fill";
+      fill.style.width = `${(100 * timings[step]) / scale}%`;
+      track.append(fill);
+      row.append(label, track);
+      return row;
+    }));
+    byId("total-ms").textContent = `${total.toFixed(2)} ms`;
+    byId("round-trip-ms").textContent = `${roundTripMs.toFixed(1)} ms`;
+  }
+
+  async function recommend() {
+    const customerId = customerInput.value.trim();
+    const k = Number(kInput.value);
+    if (!customerId || !form.reportValidity()) return;
+    const submit = byId("submit");
+    submit.disabled = true;
+    showError(byId("request-error"), "");
+    const url = `/recommend/${encodeURIComponent(customerId)}?k=${k}&include_timings=true`;
+    const started = performance.now();
+    try {
+      const response = await fetch(url);
+      const roundTripMs = performance.now() - started;
+      const body = await response.json();
+      if (!response.ok) {
+        const detail = Array.isArray(body.detail) ? body.detail.map((d) => d.msg).join("; ") : body.detail;
+        throw new Error(`HTTP ${response.status}: ${detail}`);
+      }
+      const badge = byId("source");
+      badge.textContent = body.source;
+      badge.className = `badge ${body.source}`;
+      byId("source-note").textContent = SOURCE_NOTES[body.source] ?? "";
+      byId("result-customer").textContent = body.customer_id;
+      renderItems(body.items);
+      renderTimings(body.timings_ms ?? {}, roundTripMs);
+      byId("results").hidden = false;
+    } catch (error) {
+      byId("results").hidden = true;
+      showError(byId("request-error"), `Request failed: ${error.message}`);
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    recommend();
+  });
+  loadSamples();
+</script>
+</body>
+</html>
