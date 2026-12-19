@@ -31,6 +31,7 @@
   --shot: clamp(150px, calc((100vh - var(--header-height) - var(--toolbar-height) - var(--caption-height) - var(--dock-height)) * 2 / 3), 400px);
   --thumb-height: clamp(58px, calc((100vh - 220px) / 6), 92px);
   --page-width: 1152px;
+  --pieces: 4;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --fade: 240ms;
   color-scheme: light;
@@ -350,6 +351,11 @@ small {
   display: block;
 }
 
+.play.is-warmup {
+  --pieces: 3;
+  --caption-height: 64px;
+}
+
 .rail {
   padding: 14px var(--gutter) var(--gutter);
   border-right: 1px solid var(--color-line);
@@ -406,8 +412,13 @@ small {
   text-underline-offset: 3px;
 }
 
-.past:hover .past-title {
+button.past:hover .past-title {
   text-decoration-color: currentColor;
+}
+
+.past.is-faded .photo {
+  opacity: 0.35;
+  transition: opacity 480ms var(--ease);
 }
 
 .past-colour {
@@ -424,7 +435,7 @@ small {
 
 .toolbar,
 .board {
-  max-width: calc(4 * var(--shot) + 3 * var(--photo-gap));
+  max-width: calc(var(--pieces) * (var(--shot) + var(--photo-gap)) - var(--photo-gap));
 }
 
 .toolbar {
@@ -439,6 +450,33 @@ small {
 .question {
   font-size: 20px;
   line-height: 24px;
+}
+
+.toolbar .link {
+  min-height: 44px;
+  padding-left: 12px;
+}
+
+.cue {
+  font-size: 13px;
+  line-height: 18px;
+  text-wrap: balance;
+}
+
+.toolbar .cue {
+  margin-right: auto;
+}
+
+.toolbar:has(.cue) :is(.question, .status) {
+  flex: none;
+}
+
+.rail .cue {
+  display: none;
+}
+
+.play:has(.is-revealed) .cue {
+  visibility: hidden;
 }
 
 .status {
@@ -463,7 +501,7 @@ small {
 
 .board {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--pieces), minmax(0, 1fr));
   grid-template-rows: auto minmax(var(--caption-height), auto) minmax(var(--dock-height), auto) repeat(4, auto);
   column-gap: var(--photo-gap);
 }
@@ -618,9 +656,26 @@ small {
   .card:hover .photo img {
     transform: scale(1.02);
   }
+
+  .is-warmup .board:not(.is-revealed) .card:hover .photo::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--color-accent);
+  }
+}
+
+@media (hover: hover) and (min-width: 600px) {
+  .labels:has(.label:nth-child(3)) ~ .card-details {
+    margin-bottom: 36px;
+  }
 }
 
 @media (hover: none), (max-width: 599px) {
+  .card .labels {
+    margin-right: 34px;
+  }
+
   .pick-bar,
   .card-details span {
     display: none;
@@ -641,6 +696,21 @@ small {
 
 .is-revealed .pick-bar {
   display: none;
+}
+
+.is-warmup .label {
+  transform-origin: 0 100%;
+  animation: tag-snap 160ms var(--ease);
+}
+
+@keyframes tag-snap {
+  from {
+    transform: scale(1.3);
+  }
+}
+
+.card-pick[aria-disabled="true"] {
+  cursor: default;
 }
 
 .is-revealed .card-details span {
@@ -698,7 +768,7 @@ small {
 
 .verdict {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--pieces), minmax(0, 1fr));
   column-gap: var(--photo-gap);
 }
 
@@ -718,6 +788,18 @@ small {
   color: var(--color-text-muted);
   font-size: 13px;
   line-height: 18px;
+}
+
+.verdict-copy strong {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.verdict-copy .prompt {
+  margin-top: 0;
+  color: var(--color-text);
+  font-size: 20px;
+  line-height: 24px;
 }
 
 .verdict .button {
@@ -879,6 +961,13 @@ small {
   .rail-inner {
     position: sticky;
     top: var(--gutter);
+  }
+}
+
+@media (min-width: 960px) and (max-width: 1023px) {
+  .toolbar .cue {
+    font-size: 12px;
+    line-height: 16px;
   }
 }
 
@@ -1198,27 +1287,93 @@ small {
   line-height: 18px;
 }
 
-.help p + p {
+.legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--photo-gap);
   margin-top: 12px;
 }
 
-.help h3 {
-  margin-top: 28px;
+.legend li {
+  display: grid;
+  align-content: start;
+}
+
+.legend :is(.photo, .label) {
+  grid-area: 1 / 1;
+}
+
+.legend .photo {
+  aspect-ratio: 4 / 5;
+}
+
+.legend .photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid;
+}
+
+.legend .legend-bought {
+  color: var(--color-bought);
+}
+
+.legend .legend-you {
+  color: var(--color-accent);
+}
+
+.legend .legend-ai {
+  color: var(--color-text);
+}
+
+.legend .label {
+  position: relative;
+  place-self: end start;
+  margin: 2px;
+}
+
+.legend p {
+  padding: 6px 8px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.help .facts div {
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+
+.help .facts dt {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.help .button {
+  margin-top: 8px;
+}
+
+.help-keys {
+  margin-top: 16px;
 }
 
 .keys {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 16px;
   margin-top: 8px;
   font-size: 13px;
   line-height: 18px;
 }
 
 .keys div {
-  display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
-  gap: 12px;
+  display: flex;
   align-items: center;
-  padding: 8px 0;
-  border-top: 1px solid var(--color-line);
+  gap: 8px;
+}
+
+@media (hover: none) {
+  .help-keys {
+    display: none;
+  }
 }
 
 kbd {
@@ -1518,6 +1673,15 @@ thead th {
     border-bottom: 1px solid var(--color-line);
   }
 
+  .rail .cue {
+    display: block;
+    margin-bottom: 8px;
+  }
+
+  .toolbar .cue {
+    display: none;
+  }
+
   .shopper,
   .shopper-note {
     display: inline;
@@ -1649,6 +1813,15 @@ thead th {
     aspect-ratio: 4 / 5;
   }
 
+  .is-warmup .history,
+  .is-warmup .wall {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .is-warmup .card .photo {
+    aspect-ratio: 2 / 3;
+  }
+
   .label {
     padding: 4px 7px;
   }
@@ -1659,6 +1832,12 @@ thead th {
 
   .toolbar {
     padding-left: 8px;
+  }
+
+  .is-warmup .toolbar {
+    flex-direction: row;
+    align-items: center;
+    padding-block: 2px;
   }
 
   .dock {
@@ -1685,6 +1864,10 @@ thead th {
   .verdict .button {
     margin: 0;
     padding-inline: 8px;
+  }
+
+  .is-warmup .verdict .button {
+    grid-column: 1 / -1;
   }
 
   .is-why .wall {
@@ -1896,6 +2079,27 @@ thead th {
 @media (max-width: 359px) {
   :root {
     --dock-height: 184px;
+  }
+
+  .label {
+    padding-inline: 5px;
+  }
+
+  .is-warmup .toolbar {
+    column-gap: 4px;
+  }
+
+  .is-warmup .question {
+    font-size: 18px;
+  }
+
+  .is-warmup .shopper-note {
+    display: block;
+  }
+
+  .is-warmup .past {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
   }
 }
 

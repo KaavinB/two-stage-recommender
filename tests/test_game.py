@@ -444,6 +444,43 @@ def test_stylesheet_loads_only_local_files():
     assert [url for url in urls if "//" in url] == []
 
 
+@pytest.fixture(scope="module")
+def published_rounds():
+    return json.loads((SITE_DIR / "game_data.json").read_text(encoding="utf-8"))["rounds"]
+
+
+def test_warm_up_pieces_are_photographed_and_never_a_choice_in_a_real_round(published_rounds):
+    script = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+    warm_up = set(re.findall(r'\{ id: "(\d{10})"', script))
+    manifest = SITE_DIR / "images" / MANIFEST_FILE
+    photographed = set(json.loads(manifest.read_text("utf-8"))) if manifest.is_file() else warm_up
+    history = {item["article_id"] for r in published_rounds for item in r["history"]}
+    choices = {card["article_id"] for r in published_rounds for card in r["candidates"]}
+
+    assert len(warm_up) == 6
+    assert warm_up <= photographed
+    assert warm_up <= history
+    assert warm_up.isdisjoint(choices)
+
+
+def test_new_players_open_on_a_shopper_whose_history_gives_the_answer_away(published_rounds):
+    script = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+    opening_id = int(re.search(r"OPENING_ROUND_ID = (\d+);", script).group(1))
+
+    opener = next(r for r in published_rounds if r["round_id"] == opening_id)
+    bought = purchased(opener)
+    same_type = [
+        item
+        for item in opener["history"]
+        if item["product_type_name"] == bought["product_type_name"]
+    ]
+
+    assert opening_id == 27
+    assert opener["shopper"]["label"] == "Shopper #127"
+    assert bought["xgb_rank_in_round"] == 1
+    assert len(same_type) >= 2
+
+
 NODE = shutil.which("node")
 
 
