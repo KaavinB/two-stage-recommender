@@ -26,7 +26,7 @@
   ];
   const SORTS = [
     { key: "dealt", label: "As dealt", value: (card, index) => index },
-    { key: "recommender", label: "Recommender rank", value: (card) => card.xgb_rank_in_round },
+    { key: "recommender", label: "AI rank", value: (card) => card.xgb_rank_in_round },
     { key: "popular", label: "Best sellers", value: (card) => card.pop_rank_in_round },
   ];
   const STEP_LABELS = {
@@ -39,7 +39,7 @@
     total: "Total",
   };
   const METHOD_LABELS = {
-    "v2 Two-stage ranker (26 feat)": "This recommender",
+    "v2 Two-stage ranker (26 feat)": "This AI",
     "v1 Two-stage ranker (23 feat)": "An earlier version of it",
     "Repeat + popularity": "Buy it again, then best sellers",
     "Recent popularity (7d)": "Best sellers for everyone",
@@ -464,7 +464,7 @@
         <dl class="status">
           <div><dt>Shopper</dt><dd>${state.position + 1} of ${state.deal.length}</dd></div>
           <div><dt>You</dt><dd id="status-you">0</dd></div>
-          <div><dt>Recommender</dt><dd id="status-recommender">0</dd></div>
+          <div><dt>AI</dt><dd id="status-recommender">0</dd></div>
         </dl>
       </div>
       <div class="board">
@@ -512,16 +512,16 @@
 
   function verdict(round, choice) {
     const bought = boughtCard(round);
-    const recommended = topCard(round, "xgb_rank_in_round");
+    const aiPick = topCard(round, "xgb_rank_in_round");
     const you = round.candidates[choice] === bought;
-    const recommender = recommended === bought;
+    const aiRight = aiPick === bought;
     let headline = "Neither of you got it";
-    if (you && recommender) headline = "You both got it";
-    else if (you) headline = "You got it. The recommender did not.";
-    else if (recommender) headline = "The recommender got it";
-    const note = recommender
-      ? `The recommender ranked it ${ordinal(bought.xgb_rank_overall)} of ${round.pool_size}.`
-      : `The recommender chose ${apartFrom(recommended, bought)}.`;
+    if (you && aiRight) headline = "You both got it";
+    else if (you) headline = "You got it. The AI did not.";
+    else if (aiRight) headline = "The AI got it";
+    const note = aiRight
+      ? `The AI ranked it ${ordinal(bought.xgb_rank_overall)} of ${round.pool_size}.`
+      : `The AI chose ${apartFrom(aiPick, bought)}.`;
     return { headline, note: `${reason(bought)} ${note}` };
   }
 
@@ -532,8 +532,8 @@
   function labelsFor(card, isYourPick, isMissed = false) {
     return [
       card.is_purchased && '<span class="label label-bought">Bought</span>',
-      isYourPick && '<span class="label">Your pick</span>',
-      card.xgb_rank_in_round === 1 && '<span class="label">Recommended</span>',
+      isYourPick && '<span class="label label-you">Your pick</span>',
+      card.xgb_rank_in_round === 1 && '<span class="label label-ai">AI pick</span>',
       isMissed && '<span class="label">Missed</span>',
     ]
       .filter(Boolean)
@@ -553,10 +553,11 @@
       popular: topCard(round, "pop_rank_in_round") === bought,
     });
     round.candidates.forEach((card, i) => {
-      const facts = [card.is_purchased && "bought", i === index && "your pick", card.xgb_rank_in_round === 1 && "recommended"];
+      const facts = [card.is_purchased && "bought", i === index && "your pick", card.xgb_rank_in_round === 1 && "AI pick"];
       const product = productAt(i);
       product.classList.toggle("is-bought", card.is_purchased);
       product.classList.toggle("is-choice", i === index);
+      product.classList.toggle("is-ai", card.xgb_rank_in_round === 1);
       product.querySelector(".labels").innerHTML = labelsFor(card, i === index);
       product.querySelector(".card-pick").setAttribute("aria-label", cardLabel(card, i, facts));
     });
@@ -684,7 +685,7 @@
     }
     const off = SOURCES.filter((source) => !state.sourcesOn.has(source.key)).map((source) => source.label);
     setVerdict({
-      headline: `Why the recommender picked the ${shortTitle(topCard(round, "xgb_rank_in_round"))}`,
+      headline: `Why the AI picked the ${shortTitle(topCard(round, "xgb_rank_in_round"))}`,
       note: filterNote(round, round.candidates.filter(isMissed), off),
     });
     dom.stage.querySelector('[data-action="reset-why"]').disabled = !off.length && state.sortBy === "dealt";
@@ -860,9 +861,9 @@
   }
 
   function whoGotIt({ you, recommender }) {
-    if (you && recommender) return "You and the recommender picked it";
+    if (you && recommender) return "You and the AI picked it";
     if (you) return "You picked it";
-    if (recommender) return "The recommender picked it";
+    if (recommender) return "The AI picked it";
     return "Neither of you picked it";
   }
 
@@ -939,7 +940,7 @@
     const run = longestRun();
     let result = "Level";
     if (you > recommender) result = `You by ${you - recommender}`;
-    else if (recommender > you) result = `Recommender by ${recommender - you}`;
+    else if (recommender > you) result = `AI by ${recommender - you}`;
     const rows = state.results
       .map(({ round, ...outcome }, i) => {
         const article = boughtCard(round);
@@ -948,7 +949,7 @@
           ["Colour", colourLine(article)],
           ["Bought by", shopperName(round)],
           ["You", outcomeText(outcome.you)],
-          ["Recommender", outcomeText(outcome.recommender)],
+          ["AI", outcomeText(outcome.recommender)],
         ];
         return `
           <li class="bag-item">
@@ -977,7 +978,7 @@
           <h2 id="summary-title">Summary</h2>
           <dl>
             ${score("You", you)}
-            ${score("Recommender", recommender)}
+            ${score("AI", recommender)}
             ${score("Best sellers", countOf("popular"))}
             ${run >= 2 ? `<div><dt>Longest run</dt><dd>${run} in a row</dd></div>` : ""}
             <div class="summary-result"><dt>Result</dt><dd>${result}</dd></div>
@@ -1064,7 +1065,7 @@
     const lift = ours && reference ? Math.round((ndcg.values[ours] / reference - 1) * 100) : 0;
     target.innerHTML = `
       ${barsMarkup(ndcg.values, ours, (value) => value.toFixed(4))}
-      ${lift > 0 ? `<p>This recommender scores ${lift}% higher than the best simple rule, which repeats past purchases and fills up with best sellers.</p>` : ""}`;
+      ${lift > 0 ? `<p>This AI scores ${lift}% higher than the best simple rule, which repeats past purchases and fills up with best sellers.</p>` : ""}`;
     renderMeasurements(bench);
   }
 
@@ -1100,7 +1101,7 @@
     const percent = (share) => `${Math.round(share * 100)}%`;
     byId("shopper-notes").innerHTML = `
       <p>The ${number.format(meta.n_rounds)} shoppers come from ${number.format(meta.test_shoppers)} real customers who bought something that week. Of the four pieces you see, one was bought. The other three were on the same shortlist and left behind.</p>
-      <p>They were chosen as a mix: some the recommender gets right, some it gets wrong. It picks correctly for ${percent(meta.ai_round_accuracy)} of them, and the best-seller list for ${percent(meta.pop_round_accuracy)}. Judge the model by the results above, not by this game.</p>
+      <p>They were chosen as a mix: some the AI gets right, some it gets wrong. It picks correctly for ${percent(meta.ai_round_accuracy)} of them, and the best-seller list for ${percent(meta.pop_round_accuracy)}. Judge the model by the results above, not by this game.</p>
       <p>Shoppers are numbered for the game. No customer id leaves the data.</p>`;
   }
 
