@@ -9,6 +9,7 @@
 
   const DEAL_SIZE = 8;
   const DATA_URL = "game_data.json";
+  const PHOTO_MANIFEST_URL = "images/manifest.json";
   const PROGRESS_KEY = "nwb-progress-v1";
   const ONBOARD_KEY = "nwb-onboarded-v1";
   const API_TIMEOUT_MS = 2500;
@@ -45,6 +46,7 @@
     dealNumber: 0,
     sourcesOn: new Set(SOURCES.map((source) => source.key)),
     articles: new Map(),
+    photos: new Set(),
     nextUid: 0,
   };
 
@@ -69,8 +71,25 @@
     return state.nextUid;
   }
 
-  function garment(article) {
+  function garment(article, kind = "thumb") {
+    if (article && article.article_id && state.photos.has(article.article_id)) {
+      const loading = kind === "api" ? "lazy" : "eager";
+      return `<img class="garment-photo" src="images/${esc(article.article_id)}.webp" alt="" data-article-id="${esc(article.article_id)}" loading="${loading}" decoding="async">`;
+    }
     return garments ? garments.render(article, uid()) : "";
+  }
+
+  function preloadNextRoundPhotos() {
+    const nextIdx = state.deal[state.position + 1];
+    if (nextIdx == null) return;
+    const nextRound = state.rounds[nextIdx];
+    if (!nextRound) return;
+    [...nextRound.history, ...nextRound.candidates].forEach((item) => {
+      if (state.photos.has(item.article_id)) {
+        const img = new Image();
+        img.src = `images/${item.article_id}.webp`;
+      }
+    });
   }
 
   function swatch(article) {
@@ -315,7 +334,7 @@
     return `
       <li>
         <button type="button" class="plate" data-index="${index}" aria-label="${esc(label)}">
-          <span class="plate-canvas"><span class="plate-index mono" aria-hidden="true">${index + 1}</span>${garment(card)}<span class="plate-tags"></span></span>
+          <span class="plate-canvas"><span class="plate-index mono" aria-hidden="true">${index + 1}</span>${garment(card, "plate")}<span class="plate-tags"></span></span>
           <span class="plate-caption">
             <span class="plate-head">
               <span class="plate-name">${esc(card.prod_name)}</span>
@@ -339,6 +358,7 @@
       <div class="verdict" aria-live="polite"></div>
       <section class="xray" id="xray-panel" aria-labelledby="xray-title" hidden></section>`;
     updateScoreboard();
+    preloadNextRoundPhotos();
   }
 
   function verdictMarkup(round, choice) {
@@ -856,9 +876,16 @@
   async function load() {
     dom.stage.innerHTML = '<p class="muted loading">Pulling shopper files…</p>';
     try {
-      const response = await fetch(DATA_URL, { cache: "no-cache" });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      state.data = await response.json();
+      const [dataResponse, manifestResponse] = await Promise.all([
+        fetch(DATA_URL, { cache: "no-cache" }),
+        fetch(PHOTO_MANIFEST_URL, { cache: "no-cache" }).catch(() => null),
+      ]);
+      if (!dataResponse.ok) throw new Error(`HTTP ${dataResponse.status}`);
+      state.data = await dataResponse.json();
+      if (manifestResponse && manifestResponse.ok) {
+        const list = await manifestResponse.json().catch(() => []);
+        if (Array.isArray(list)) state.photos = new Set(list);
+      }
     } catch (error) {
       renderLoadError(error);
       return;
@@ -894,6 +921,16 @@
     dom.dossier.addEventListener("click", onDossierClick);
     dom.stage.addEventListener("click", onStageClick);
     dom.stage.addEventListener("change", onStageChange);
+    document.addEventListener(
+      "error",
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLImageElement) || !target.classList.contains("garment-photo")) return;
+        const article = state.articles.get(target.dataset.articleId);
+        if (article && garments) target.outerHTML = garments.render(article, uid());
+      },
+      true,
+    );
     document.addEventListener("keydown", onKeydown);
     load();
   }

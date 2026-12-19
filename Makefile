@@ -25,7 +25,7 @@ GAME_ROUNDS ?= 50
 
 .PHONY: lint test prepare prepare-sample examples features baselines train-retrieval \
 	sweep-retrieval export-retrieval candidates ranker-features train-ranker eval-test \
-	bundle-serving serve benchmark load-test charts export-game docker-build docker-run
+	bundle-serving serve benchmark load-test charts export-game export-game-images docker-build docker-run
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -112,6 +112,11 @@ export-game:
 	$(PYTHON) -m evaluation.export_game_data --data-dir $(DATA_DIR) \
 		--feature-dir $(GAME_FEATURE_DIR) --model-dir $(GAME_MODEL_DIR) \
 		--output docs/game_data.json --n-rounds $(GAME_ROUNDS)
+
+# Fetch and resize the H&M product photos referenced by docs/game_data.json into docs/images/.
+export-game-images:
+	$(PYTHON) -m evaluation.export_game_images --game-json docs/game_data.json \
+		--output-dir docs/images
 
 docker-build:
 	docker build -f serving/Dockerfile -t $(IMAGE) .

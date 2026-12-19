@@ -25,6 +25,11 @@ from evaluation.export_game_data import (
     price_display,
     select_rounds,
 )
+from evaluation.export_game_images import (
+    MANIFEST_FILE,
+    collect_article_ids,
+    export_game_images,
+)
 from ranking.candidates import generate_candidates_for_week
 from ranking.features import load_ranker_split, run_ranker_features
 from ranking.ranker import RANKER_FILE, xgboost_threads
@@ -470,3 +475,61 @@ def test_two_drawings_never_share_an_svg_id():
 
     assert first and second
     assert set(first).isdisjoint(second)
+
+
+def test_export_game_images_resizes_to_webp_and_writes_manifest(tmp_path):
+    from PIL import Image
+
+    game_json = tmp_path / "game_data.json"
+    game_json.write_text(
+        json.dumps(
+            {
+                "rounds": [
+                    {
+                        "history": [{"article_id": "0160442007"}],
+                        "candidates": [
+                            {"article_id": "0160442007"},
+                            {"article_id": "0999999999"},
+                        ],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    raw_dir = tmp_path / "raw_images"
+    (raw_dir / "016").mkdir(parents=True)
+    Image.new("RGB", (600, 900), color=(240, 239, 237)).save(
+        raw_dir / "016" / "0160442007.jpg", format="JPEG"
+    )
+    out_dir = tmp_path / "out_images"
+
+    assert collect_article_ids(game_json) == ["0160442007", "0999999999"]
+    summary = export_game_images(game_json, out_dir, images_dir=raw_dir, max_height=300)
+
+    assert summary == {"total": 2, "converted": 1, "skipped": 0, "missing": 1}
+    webp_path = out_dir / "0160442007.webp"
+    assert webp_path.is_file()
+    with Image.open(webp_path) as converted:
+        assert converted.size == (200, 300)
+    assert json.loads((out_dir / MANIFEST_FILE).read_text(encoding="utf-8")) == ["0160442007"]
+
+    rerun = export_game_images(game_json, out_dir, images_dir=raw_dir, max_height=300)
+    assert rerun == {"total": 2, "converted": 0, "skipped": 1, "missing": 1}
+
+
+def test_product_photo_manifest_and_webp_are_served_when_present(site_client):
+    manifest = SITE_DIR / "images" / MANIFEST_FILE
+    if not manifest.is_file():
+        pytest.skip("docs/images/manifest.json not generated in this checkout")
+    article_ids = json.loads(manifest.read_text(encoding="utf-8"))
+    assert article_ids
+
+    manifest_resp = site_client.get(f"/images/{MANIFEST_FILE}")
+    assert manifest_resp.status_code == 200
+    assert manifest_resp.headers["content-type"].startswith("application/json")
+
+    photo_resp = site_client.get(f"/images/{article_ids[0]}.webp")
+    assert photo_resp.status_code == 200
+    assert photo_resp.headers["content-type"].startswith("image/webp")
+    assert len(photo_resp.content) > 500

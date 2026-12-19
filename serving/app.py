@@ -39,6 +39,7 @@ SITE_MEDIA_TYPES: dict[str, str] = {
     ".png": "image/png",
     ".svg": "image/svg+xml",
     ".txt": "text/plain",
+    ".webp": "image/webp",
     ".woff2": "font/woff2",
 }
 
