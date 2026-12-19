@@ -26,6 +26,7 @@ from evaluation.export_game_data import (
     select_rounds,
 )
 from evaluation.export_game_images import (
+    HD_SUBDIR,
     MANIFEST_FILE,
     collect_article_ids,
     export_game_images,
@@ -517,6 +518,18 @@ def test_export_game_images_resizes_to_webp_and_writes_manifest(tmp_path):
     rerun = export_game_images(game_json, out_dir, images_dir=raw_dir, max_height=300)
     assert rerun == {"total": 2, "converted": 0, "skipped": 1, "missing": 1}
 
+    hd_run = export_game_images(
+        game_json, out_dir, images_dir=raw_dir, max_height=300, hd_max_height=600
+    )
+    assert hd_run == {"total": 2, "converted": 1, "skipped": 0, "missing": 1}
+    hd_path = out_dir / HD_SUBDIR / "0160442007.webp"
+    assert hd_path.is_file()
+    with Image.open(hd_path) as hd_img:
+        assert hd_img.size == (400, 600)
+    assert json.loads((out_dir / HD_SUBDIR / MANIFEST_FILE).read_text(encoding="utf-8")) == [
+        "0160442007"
+    ]
+
 
 def test_product_photo_manifest_and_webp_are_served_when_present(site_client):
     manifest = SITE_DIR / "images" / MANIFEST_FILE
@@ -533,3 +546,12 @@ def test_product_photo_manifest_and_webp_are_served_when_present(site_client):
     assert photo_resp.status_code == 200
     assert photo_resp.headers["content-type"].startswith("image/webp")
     assert len(photo_resp.content) > 500
+
+    hd_manifest = SITE_DIR / "images" / HD_SUBDIR / MANIFEST_FILE
+    if hd_manifest.is_file():
+        hd_ids = json.loads(hd_manifest.read_text(encoding="utf-8"))
+        assert hd_ids
+        hd_resp = site_client.get(f"/images/{HD_SUBDIR}/{hd_ids[0]}.webp")
+        assert hd_resp.status_code == 200
+        assert hd_resp.headers["content-type"].startswith("image/webp")
+        assert len(hd_resp.content) > len(photo_resp.content)

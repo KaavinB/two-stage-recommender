@@ -4,8 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Next Week's Bag</title>
-  <meta name="description" content="Guess what real H&amp;M shoppers bought in a week the model never saw, then see how a two-stage recommender ranked the same four pieces.">
-  <meta name="theme-color" content="#FFFFFF">
+  <meta name="description" content="See what a real H&amp;M shopper bought, then pick what they bought the following week. A recommender that never saw that week picks too.">
+  <meta name="theme-color" content="#000000">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Next Week's Bag">
+  <meta property="og:description" content="Four pieces, one real shopper. Pick what they bought next, and see whether the recommender read them better.">
+  <meta name="twitter:card" content="summary">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
@@ -13,165 +17,243 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to the game</a>
+  <a class="skip-link" href="#main">Skip to content</a>
 
-  <header class="masthead">
-    <div class="brand">
-      <p class="brand-mark">NEXT WEEK'S BAG</p>
-    </div>
-    <div class="nav-group">
-      <div class="tabs" role="tablist" aria-label="Views">
-        <button type="button" role="tab" id="tab-play" aria-controls="view-play" aria-selected="true">Play</button>
-        <button type="button" role="tab" id="tab-model" aria-controls="view-model" aria-selected="false" tabindex="-1">How it works</button>
+  <header>
+    <p class="notice">Real shopping history from the week of 16 September 2020</p>
+    <div class="masthead">
+      <div class="nav" role="tablist" aria-label="Pages">
+        <button type="button" class="nav-link" role="tab" id="tab-play" aria-controls="view-play" aria-selected="true">Play</button>
+        <button type="button" class="nav-link" role="tab" id="tab-model" aria-controls="view-model" aria-selected="false" tabindex="-1">The model</button>
       </div>
-      <button type="button" class="rules-trigger" id="open-rules">Rules</button>
+      <a class="wordmark" href="#play" data-view="tab-play">NEXT WEEK'S BAG</a>
+      <div class="utility">
+        <button type="button" class="nav-link" data-open="help" aria-haspopup="dialog">Help</button>
+        <button type="button" class="bag-button" id="bag-button" data-open="bag" aria-haspopup="dialog" aria-label="Your bag, 0 pieces">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4.5 8.5h15v12h-15zM8.5 11V7a3.5 3.5 0 0 1 7 0v4"/></svg>
+          <span id="bag-count" aria-hidden="true">0</span>
+        </button>
+      </div>
     </div>
-    <dl class="scoreboard" id="scoreboard" aria-label="Score this deal">
-      <div class="score-you"><dt>You</dt><dd id="score-you" class="mono">0</dd></div>
-      <div class="score-ai"><dt>AI</dt><dd id="score-ai" class="mono">0</dd></div>
-    </dl>
   </header>
 
-  <main id="main">
-    <section class="play" id="view-play" role="tabpanel" aria-labelledby="tab-play">
-      <aside class="dossier" id="dossier" aria-label="The shopper"></aside>
+  <main id="main" tabindex="-1">
+    <div class="play" id="view-play" role="tabpanel" aria-labelledby="tab-play">
+      <section class="rail" id="rail" aria-label="Order history"></section>
       <div class="stage" id="stage">
         <noscript>
           <div class="message">
-            <h1 class="question">The fitting room needs JavaScript.</h1>
-            <p>The game deals shoppers and draws every garment in the browser. Turn JavaScript on and reload.</p>
+            <h1 class="question">This page needs JavaScript</h1>
+            <p>Turn it on and reload.</p>
           </div>
         </noscript>
       </div>
-    </section>
+    </div>
 
-    <section class="model" id="view-model" role="tabpanel" aria-labelledby="tab-model" hidden>
-      <div class="model-intro">
-        <h1>What you are playing against</h1>
-        <p class="lede">Each round, a two-stage recommender trained on 31.8 million H&amp;M purchases makes the same guess you do. It was built and tuned on the weeks before Sept 16, 2020, so every shopper in the game is someone it never saw buy anything that week.</p>
+    <div class="model" id="view-model" role="tabpanel" aria-labelledby="tab-model" hidden>
+      <header class="model-head">
+        <h1>The model</h1>
+        <p>The recommender learned from 31.8 million purchases, all made before 16 September 2020. It has never seen the week you are playing.</p>
+      </header>
+
+      <section aria-labelledby="picks-title">
+        <h2 id="picks-title" tabindex="-1">Four lists find the pieces</h2>
+        <p class="model-text">It starts with 105,542 pieces and narrows them to about 155 for each shopper, using four lists you will know from any online shop.</p>
+        <ul class="lists">
+          <li>
+            <div class="photo" data-example="two_tower"></div>
+            <h3>You may also like</h3>
+            <p>The 100 pieces closest to the shopper's taste, worked out from their past orders.</p>
+            <p class="muted">Two-tower retrieval</p>
+          </li>
+          <li>
+            <div class="photo" data-example="copurchase"></div>
+            <h3>Others also bought</h3>
+            <p>Up to 40 pieces that other shoppers bought alongside theirs in the last four weeks.</p>
+            <p class="muted">Co-purchase</p>
+          </li>
+          <li>
+            <div class="photo" data-example="repeat"></div>
+            <h3>Buy it again</h3>
+            <p>Everything they bought themselves in the last four weeks.</p>
+            <p class="muted">Repeat purchase</p>
+          </li>
+          <li>
+            <div class="photo" data-example="popular"></div>
+            <h3>Best sellers</h3>
+            <p>The 30 pieces that sold most in the week before.</p>
+            <p class="muted">Popularity</p>
+          </li>
+        </ul>
+      </section>
+
+      <div class="model-split">
+        <section aria-labelledby="ranking-title">
+          <h2 id="ranking-title">One ranking puts them in order</h2>
+          <p>A second model reads 26 facts about each piece on the shortlist. How fast is it selling? Does the shopper already own the style? How close is it to what they usually buy?</p>
+          <p>It scores every piece and sorts the list. In the game, its pick is the piece it puts highest of the four.</p>
+          <p class="muted">XGBoost ranker</p>
+        </section>
+        <section aria-labelledby="results-title">
+          <h2 id="results-title" tabindex="-1">Results</h2>
+          <p>Tested on every shopper who bought something that week. The score, NDCG@10, rises when the pieces they bought land near the top of the first ten.</p>
+          <div id="results"><p class="muted">Loading</p></div>
+        </section>
       </div>
 
-      <section class="model-row" aria-labelledby="stages-title">
-        <h2 id="stages-title">Two stages, in plain terms</h2>
-        <div class="model-body">
-          <p>Scoring all 105,542 articles for every shopper with a heavy model would be slow, so the work is split.</p>
-          <dl class="stages">
-            <div>
-              <dt>Stage one: shortlist</dt>
-              <dd>Four cheap sources each nominate pieces, and their union becomes a shortlist of roughly 155. <strong>Two-Tower</strong> turns the shopper's history into a vector and finds the 100 nearest articles. <strong>Co-Purchase</strong> adds up to 40 pieces other customers bought alongside theirs in the last four weeks. <strong>Repeat</strong> adds whatever they bought in those four weeks. <strong>Popular</strong> adds last week's 30 best sellers.</dd>
+      <div class="model-split">
+        <section aria-labelledby="shoppers-title">
+          <h2 id="shoppers-title" tabindex="-1">The shoppers in the game</h2>
+          <div id="shopper-notes"><p class="muted">Loading</p></div>
+        </section>
+        <section aria-labelledby="prices-title">
+          <h2 id="prices-title">Prices</h2>
+          <p>Each price is the average paid before that week, rounded to a whole dollar. The dataset does not name a currency, so the dollar sign is a stand-in.</p>
+          <p>Product titles are shortened from the shop's own descriptions. Open any piece to read the full text and its article number.</p>
+        </section>
+      </div>
+
+      <details class="developers" id="developers">
+        <summary>For developers</summary>
+        <div class="developers-body">
+          <section aria-labelledby="api-title">
+            <h3 id="api-title">Live model</h3>
+            <p id="api-status">Looking for a live model behind this page.</p>
+            <div id="api-live" hidden>
+              <div id="api-samples"></div>
+              <form id="api-form" class="api-form">
+                <div class="field field-wide">
+                  <label for="customer-id">Customer id</label>
+                  <input id="customer-id" name="customer-id" type="text" autocomplete="off" spellcheck="false" required>
+                </div>
+                <div class="field">
+                  <label for="k">Pieces</label>
+                  <select id="k" name="k">
+                    <option value="5">5</option>
+                    <option value="10" selected>10</option>
+                    <option value="20">20</option>
+                  </select>
+                </div>
+                <button type="submit" class="button">Get recommendations</button>
+              </form>
+              <div id="api-result" aria-live="polite"></div>
             </div>
-            <div>
-              <dt>Stage two: rank</dt>
-              <dd>An XGBoost ranker reads 26 numbers for every shortlisted piece (how close the two-tower match is, how fast it is selling, whether the shopper bought it or the same style before, their age band, how often they shop) and sorts the shortlist. The top of that list is the recommendation, and the top of the four in a round is the AI's pick.</dd>
-            </div>
-            <div>
-              <dt>The baseline it has to beat</dt>
-              <dd>The popularity pick is simply whichever of the four sold most in the seven days before the test week. Recommending best sellers to everyone is hard to beat in fashion, which is why it is on the scoreboard.</dd>
-            </div>
-          </dl>
-        </div>
-      </section>
-
-      <section class="model-row" aria-labelledby="results-title">
-        <h2 id="results-title">Measured results</h2>
-        <div class="model-body">
-          <div id="benchmarks"><p class="muted">Loading the measured numbers…</p></div>
-          <figure class="chart">
-            <img src="results_comparison.png" alt="Bar charts of test-week NDCG@10 and validation Recall@100 for each method; the v2 two-stage ranker scores highest on both." loading="lazy" width="2600" height="1120">
-            <figcaption>Ranking quality on the held-out week and retrieval recall on the validation week, from <code>docs/results_summary.json</code>.</figcaption>
-          </figure>
-          <figure class="chart">
-            <img src="latency_breakdown.png" alt="Per-step serving latency and HTTP load-test latency; one in-process request takes about 3 milliseconds at the median." loading="lazy" width="2600" height="1040">
-            <figcaption>Where the milliseconds go in one request, and what 50 simulated users see over HTTP.</figcaption>
-          </figure>
-        </div>
-      </section>
-
-      <section class="model-row" aria-labelledby="deck-title">
-        <h2 id="deck-title">How the rounds were dealt</h2>
-        <div class="model-body" id="deck-notes"><p class="muted">Loading the deck…</p></div>
-      </section>
-
-      <section class="model-row" aria-labelledby="api-title">
-        <h2 id="api-title">Live API</h2>
-        <div class="model-body">
-          <p id="api-status" class="api-status">Checking for a recommender behind this page…</p>
-
-          <div id="api-live" hidden>
-            <div id="api-chips"></div>
-            <form id="api-form" class="api-form">
-              <div class="field field-id">
-                <label for="customer-id">Customer id</label>
-                <input id="customer-id" name="customer-id" type="text" autocomplete="off" spellcheck="false" placeholder="Paste an id or pick a sample above" required>
-              </div>
-              <div class="field">
-                <label for="k">Pieces</label>
-                <select id="k" name="k">
-                  <option value="5">5</option>
-                  <option value="10" selected>10</option>
-                  <option value="20">20</option>
-                </select>
-              </div>
-              <button type="submit" class="button-primary">Recommend</button>
-            </form>
-            <div id="api-result" class="api-result" aria-live="polite"></div>
-          </div>
-
-          <div id="api-offline" hidden>
-            <p>This copy of the page is static, so there is no model to ask. The same page runs with the live API from the repository once the data and models are built (the README walks through it):</p>
-            <pre class="snippet"><code>make bundle-serving
+            <div id="api-offline" hidden>
+              <p>Run it from the repository to try your own requests. The README covers building the data and models first.</p>
+              <pre><code>make bundle-serving
 make docker-build
 make docker-run
 # then open localhost:8000</code></pre>
-          </div>
+            </div>
+          </section>
 
-          <div class="table-wrap">
-            <table class="endpoints">
-              <caption>Endpoints the explorer calls</caption>
-              <thead><tr><th scope="col">Request</th><th scope="col">Returns</th></tr></thead>
-              <tbody>
-                <tr><td><code>GET /health</code></td><td><code>{"status": "ok"}</code> when the model bundle has loaded</td></tr>
-                <tr><td><code>GET /customers/sample?limit=12</code></td><td>Known customer ids with and without a purchase history</td></tr>
-                <tr><td><code>GET /recommend/{customer_id}?k=10&amp;include_timings=true</code></td><td>The top <code>k</code> article ids, whether they were ranked or fell back to best sellers, and milliseconds per step</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <section aria-labelledby="endpoints-title">
+            <h3 id="endpoints-title">Endpoints</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">Request</th><th scope="col">Returns</th></tr></thead>
+                <tbody>
+                  <tr><td><code>GET /health</code></td><td><code>{"status": "ok"}</code> once the model has loaded</td></tr>
+                  <tr><td><code>GET /customers/sample?limit=12</code></td><td>Customer ids with and without a purchase history</td></tr>
+                  <tr><td><code>GET /recommend/{customer_id}?k=10&amp;include_timings=true</code></td><td>The top <code>k</code> article ids, whether they were ranked or fell back to best sellers, and the milliseconds each step took</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <div id="measurements"></div>
         </div>
-      </section>
-    </section>
+      </details>
+    </div>
   </main>
 
-  <dialog class="intro-sheet" id="intro-sheet" aria-labelledby="intro-title">
-    <p class="intro-kicker">How to play</p>
-    <h2 id="intro-title" class="intro-title">Out-guess the recommender</h2>
-    <p class="intro-lede">Every round is a real H&amp;M shopper from a week the AI never saw.</p>
-    <dl class="intro-steps">
-      <div>
-        <dt>Check their wardrobe</dt>
-        <dd>Look at the pieces they bought recently.</dd>
+  <dialog class="drawer drawer-wide" id="detail-drawer" aria-labelledby="detail-title">
+    <div class="drawer-head">
+      <p class="drawer-count" id="detail-count" aria-live="polite"></p>
+      <button type="button" class="icon-button" data-detail="previous" aria-label="Previous piece"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4.5M11 5.5 4.5 12l6.5 6.5"/></svg></button>
+      <button type="button" class="icon-button" data-detail="next" aria-label="Next piece"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15.5M13 5.5l6.5 6.5-6.5 6.5"/></svg></button>
+      <button type="button" class="icon-button" data-close aria-label="Close details"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 5.5 13 13M18.5 5.5l-13 13"/></svg></button>
+    </div>
+    <div class="drawer-body detail" id="detail-body">
+      <div class="detail-photo" id="detail-photo"></div>
+      <div class="detail-summary">
+        <h2 id="detail-title" tabindex="-1"></h2>
+        <p class="detail-price" id="detail-price"></p>
+        <p class="muted" id="detail-colour"></p>
       </div>
-      <div>
-        <dt>Pick 1 of 4</dt>
-        <dd>Guess which piece they actually bought the following week.</dd>
-      </div>
-      <div>
-        <dt>Beat the model</dt>
-        <dd>Play 8 shoppers, compare picks with the AI, and inspect why it ranked each piece.</dd>
-      </div>
-    </dl>
-    <div class="intro-actions">
-      <button type="button" class="button-primary" id="intro-start">Start playing</button>
-      <p class="intro-keys small muted">Keys <kbd>1</kbd> to <kbd>4</kbd> to pick, <kbd>Enter</kbd> for next</p>
+      <div class="detail-facts" id="detail-facts"></div>
+    </div>
+    <div class="drawer-foot" id="detail-foot">
+      <button type="button" class="button" data-detail="pick">Pick this one</button>
     </div>
   </dialog>
 
-  <footer class="colophon">
-    <p>Shopper data and product photos from <a href="https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data">H&amp;M Personalized Fashion Recommendations</a> on Kaggle, used for non-commercial research under the competition's data terms. Independent project, not affiliated with H&amp;M.</p>
-    <p class="colophon-links">
-      <a href="https://github.com/KaavinB/two-stage-recommender">Source on GitHub</a>
-      <span>Set in Archivo and IBM Plex Mono (<a href="fonts/OFL-Archivo.txt">Archivo licence</a>, <a href="fonts/OFL-IBMPlexMono.txt">IBM Plex licence</a>)</span>
-      <span data-year></span>
-    </p>
+  <dialog class="drawer" id="bag-drawer" aria-labelledby="bag-title">
+    <div class="drawer-head">
+      <h2 id="bag-title" tabindex="-1">Your bag</h2>
+      <button type="button" class="icon-button" data-close aria-label="Close bag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 5.5 13 13M18.5 5.5l-13 13"/></svg></button>
+    </div>
+    <div class="drawer-body" id="bag-body"></div>
+    <div class="drawer-foot" id="bag-foot"></div>
+  </dialog>
+
+  <dialog class="drawer" id="help-drawer" aria-labelledby="help-title">
+    <div class="drawer-head">
+      <h2 id="help-title">How to play</h2>
+      <button type="button" class="icon-button" data-close aria-label="Close help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 5.5 13 13M18.5 5.5l-13 13"/></svg></button>
+    </div>
+    <div class="drawer-body help">
+      <p>You see what a real shopper bought. One of the four large pieces is what they bought the following week. Pick it.</p>
+      <p>A recommender trained on earlier orders picks too. After 8 shoppers, your bag shows who read them better.</p>
+      <p>Open Details on any piece for the full description. After each pick, See why shows how the recommender ranked all four.</p>
+      <h3>On a keyboard</h3>
+      <dl class="keys">
+        <div><dt><kbd>1</kbd> to <kbd>4</kbd></dt><dd>Pick a piece</dd></div>
+        <div><dt><kbd>Enter</kbd></dt><dd>Next shopper</dd></div>
+        <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Move between pieces in Details</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>Close</dd></div>
+      </dl>
+    </div>
+    <div class="drawer-foot">
+      <button type="button" class="button" id="help-start" autofocus>Start</button>
+    </div>
+  </dialog>
+
+  <footer class="footer">
+    <div class="footer-links">
+      <nav aria-labelledby="footer-play">
+        <h2 id="footer-play">Play</h2>
+        <ul>
+          <li><a href="#play" data-view="tab-play">Back to the game</a></li>
+          <li><button type="button" data-open="bag" aria-haspopup="dialog">Your bag</button></li>
+          <li><button type="button" data-open="help" aria-haspopup="dialog">Help</button></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-model">
+        <h2 id="footer-model">The model</h2>
+        <ul>
+          <li><a href="#model" data-view="tab-model" data-target="picks-title">How it picks</a></li>
+          <li><a href="#model" data-view="tab-model" data-target="results-title">Results</a></li>
+          <li><a href="#model" data-view="tab-model" data-target="shoppers-title">The shoppers</a></li>
+          <li><a href="#model" data-view="tab-model" data-target="developers">For developers</a></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-project">
+        <h2 id="footer-project">Project</h2>
+        <ul>
+          <li><a href="https://github.com/KaavinB/two-stage-recommender">Source on GitHub</a></li>
+          <li><a href="https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/data">Dataset on Kaggle</a></li>
+        </ul>
+      </nav>
+      <nav aria-labelledby="footer-legal">
+        <h2 id="footer-legal">Legal</h2>
+        <ul>
+          <li><a href="https://www.kaggle.com/competitions/h-and-m-personalized-fashion-recommendations/rules">Dataset terms</a></li>
+          <li><a href="fonts/OFL-Archivo.txt">Archivo licence</a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="footer-note">An independent research project, not affiliated with or endorsed by H&amp;M. Shopping history and product photographs come from the H&amp;M Personalized Fashion Recommendations dataset on Kaggle and are used for non-commercial research under its terms.</p>
   </footer>
 </body>
 </html>

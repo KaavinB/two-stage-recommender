@@ -26,8 +26,11 @@ from PIL import Image, ImageOps
 
 COMPETITION = "h-and-m-personalized-fashion-recommendations"
 MANIFEST_FILE = "manifest.json"
+HD_SUBDIR = "hd"
 DEFAULT_MAX_HEIGHT = 480
 DEFAULT_QUALITY = 82
+DEFAULT_HD_MAX_HEIGHT = 960
+DEFAULT_HD_QUALITY = 86
 DEFAULT_WORKERS = 6
 MAX_RETRIES = 3
 
@@ -135,17 +138,41 @@ def export_game_images(
     images_dir: Path | None = None,
     max_height: int = DEFAULT_MAX_HEIGHT,
     quality: int = DEFAULT_QUALITY,
+    hd_max_height: int | None = None,
+    hd_quality: int = DEFAULT_HD_QUALITY,
     workers: int = DEFAULT_WORKERS,
     force: bool = False,
 ) -> dict[str, int]:
-    """Ensure WebP photos exist in ``output_dir`` for every article in ``game_json``."""
+    """Ensure WebP photos exist in ``output_dir`` for every article in ``game_json``.
+
+    When ``hd_max_height`` is set, also writes a higher-resolution tier in
+    ``output_dir / "hd"`` (with its own ``manifest.json``) from the same download so the UI
+    can serve crisp Retina photos on fast connections and fall back to ``output_dir`` on slow
+    connections.
+    """
     article_ids = collect_article_ids(game_json)
     output_dir.mkdir(parents=True, exist_ok=True)
-    todo = [
-        article_id
-        for article_id in article_ids
-        if force or not (output_dir / f"{article_id}.webp").is_file()
-    ]
+    hd_dir = output_dir / HD_SUBDIR if hd_max_height is not None else None
+    if hd_dir is not None:
+        hd_dir.mkdir(parents=True, exist_ok=True)
+
+    def needs_work(article_id: str) -> bool:
+        if force:
+            return True
+        if not (output_dir / f"{article_id}.webp").is_file():
+            return True
+        return hd_dir is not None and not (hd_dir / f"{article_id}.webp").is_file()
+
+    def write_tiers(src: Path, article_id: str) -> None:
+        std_path = output_dir / f"{article_id}.webp"
+        if force or not std_path.is_file():
+            convert_image_to_webp(src, std_path, max_height=max_height, quality=quality)
+        if hd_dir is not None and hd_max_height is not None:
+            hd_path = hd_dir / f"{article_id}.webp"
+            if force or not hd_path.is_file():
+                convert_image_to_webp(src, hd_path, max_height=hd_max_height, quality=hd_quality)
+
+    todo = [article_id for article_id in article_ids if needs_work(article_id)]
     skipped = len(article_ids) - len(todo)
     converted = 0
     missing: list[str] = []
@@ -157,9 +184,7 @@ def export_game_images(
                 if src is None:
                     missing.append(article_id)
                     continue
-                convert_image_to_webp(
-                    src, output_dir / f"{article_id}.webp", max_height=max_height, quality=quality
-                )
+                write_tiers(src, article_id)
                 converted += 1
         else:
             api = _build_kaggle_api()
@@ -170,12 +195,7 @@ def export_game_images(
                     src = _download_from_kaggle(api, article_id, scratch)
                     if src is None:
                         return article_id, False
-                    convert_image_to_webp(
-                        src,
-                        output_dir / f"{article_id}.webp",
-                        max_height=max_height,
-                        quality=quality,
-                    )
+                    write_tiers(src, article_id)
                     return article_id, True
 
                 with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
@@ -198,6 +218,8 @@ def export_game_images(
                 shutil.rmtree(scratch, ignore_errors=True)
 
     write_manifest(output_dir, article_ids)
+    if hd_dir is not None:
+        write_manifest(hd_dir, article_ids)
     return {
         "total": len(article_ids),
         "converted": converted,
@@ -218,6 +240,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--max-height", type=int, default=DEFAULT_MAX_HEIGHT)
     parser.add_argument("--quality", type=int, default=DEFAULT_QUALITY)
+    parser.add_argument(
+        "--hd-max-height",
+        type=int,
+        default=DEFAULT_HD_MAX_HEIGHT,
+        help="Height of the high-resolution tier in <output-dir>/hd (0 disables HD tier).",
+    )
+    parser.add_argument("--hd-quality", type=int, default=DEFAULT_HD_QUALITY)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--force", action="store_true", help="Re-download and overwrite WebPs.")
     args = parser.parse_args(argv)
@@ -229,6 +258,8 @@ def main(argv: list[str] | None = None) -> None:
         images_dir=args.images_dir,
         max_height=args.max_height,
         quality=args.quality,
+        hd_max_height=args.hd_max_height if args.hd_max_height > 0 else None,
+        hd_quality=args.hd_quality,
         workers=args.workers,
         force=args.force,
     )
