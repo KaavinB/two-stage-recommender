@@ -15,8 +15,8 @@ const TAG_ROOM = 60;
 
 // Plays the beats of a reveal one after another, so each tag is read before the next arrives.
 // Only the next beat ever has a timer, so landing or dropping the rest leaves nothing behind.
-function playReveal(beats, gapsMs) {
-  if (reducedMotion.matches) {
+function playReveal(beats, gapsMs, instant) {
+  if (instant || reducedMotion.matches) {
     beats.forEach((beat) => beat());
     return;
   }
@@ -56,14 +56,15 @@ export function hasJustLanded() {
 }
 
 // Your pick, then the AI's, then the answer. A card that is both picks keeps the red frame, so
-// the AI's tag never looks as if it replaced yours.
-export function revealTags(board, { you, ai, bought }, gapsMs, onLand) {
+// the AI's tag never looks as if it replaced yours. An instant reveal lands every tag at once
+// and still, for a round answered before a reload or a switch of mode.
+export function revealTags(board, { you, ai, bought }, gapsMs, onLand, { instant = false } = {}) {
   const land = (tag, index, frame) => {
     const product = productAt(index, board);
     const labels = product.querySelector(".labels");
     if (frame) product.classList.add(frame);
     labels.insertAdjacentHTML("beforeend", TAGS[tag]);
-    snap(labels.lastElementChild);
+    if (!instant) snap(labels.lastElementChild);
     onLand(tag, index);
   };
   board.classList.add("is-picking");
@@ -77,6 +78,7 @@ export function revealTags(board, { you, ai, bought }, gapsMs, onLand) {
       },
     ],
     gapsMs,
+    instant,
   );
 }
 

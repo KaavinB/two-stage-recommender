@@ -18,9 +18,9 @@ import {
 import { settleReveal } from "./reveal.js";
 import { canDemo, offerDemo } from "./demo.js";
 
-// Picking a piece, dealing and switching tabs belong to app.js, which imports this module, so
-// app.js hands them over in wireDrawers.
-const game = { choose: null, startDeal: null, selectTab: null };
+// Picking a piece, dealing, switching tabs and switching modes belong to app.js, which imports
+// this module, so app.js hands them over in wireDrawers.
+const game = { choose: null, startDeal: null, selectTab: null, switchMode: null };
 
 export function openChoiceDetails(index) {
   const round = currentRound();
@@ -136,16 +136,23 @@ function renderBagDrawer() {
   renderBagActions(false);
 }
 
+// Today's Daily 8 is the same for everyone and cannot be dealt again, so from it the way on is
+// Free play, which keeps its own bag.
 function renderBagActions(confirming) {
   const foot = byId("bag-foot");
+  const view = dealFinished() ? '<button type="button" class="button" data-bag="view">View full bag</button>' : "";
   foot.hidden = !state.deal.length || state.demoDue;
+  if (state.mode === "daily") {
+    foot.innerHTML = `${view}<button type="button" class="link" data-bag="free">Switch to Free play</button>`;
+    return;
+  }
   foot.innerHTML = confirming
     ? `<p>This empties your bag and starts with 8 new shoppers.</p>
        <div class="button-pair">
          <button type="button" class="button button-secondary" data-bag="keep">Keep playing</button>
          <button type="button" class="button" data-bag="restart">Start again</button>
        </div>`
-    : `${dealFinished() ? '<button type="button" class="button" data-bag="view">View full bag</button>' : ""}
+    : `${view}
        <button type="button" class="link" data-bag="ask">Start again with ${state.deal.length} new shoppers</button>`;
 }
 
@@ -161,7 +168,8 @@ function onBagClick(event) {
   } else {
     dom.bag.close();
     game.selectTab(dom.tabs[0]);
-    if (name !== "view") game.startDeal();
+    if (name === "free") game.switchMode("free");
+    else if (name !== "view") game.startDeal();
     dom.stage.querySelector("h1").focus({ preventScroll: true });
   }
 }

@@ -5,7 +5,7 @@
   and the API explorer only appears when GET health answers like the recommender does.
 
   This entry point plays the rounds and wires the page. Modules only import modules listed
-  before them: state, format, reveal, then demo, drawers and model, then this one.
+  before them: daily, state, format, reveal, then demo, drawers, model, shap and share, then this one.
 */
 
 import {
@@ -14,20 +14,28 @@ import {
   cancelAutoSort,
   countOf,
   currentRound,
+  dailyDeal,
+  dailyIsStale,
   dealFinished,
   dom,
   drawDeal,
   hasSeenOnboarding,
+  indexRounds,
   markOnboarded,
+  MODES,
   openingOrder,
+  parkDeal,
   phone,
   productAt,
+  readMode,
   readProgress,
   reducedMotion,
-  saveProgress,
+  resultFor,
+  saveGame,
   SOURCES,
   state,
   topCard,
+  unparkDeal,
 } from "./state.js";
 import {
   bagTotal,
@@ -57,6 +65,8 @@ import { cancelReveal, clearTagsOfDock, hasJustLanded, revealTags, ROUND_GAPS_MS
 import { canDemo, offerDemo, onDemoKeydown, wireDemo } from "./demo.js";
 import { openBagDetails, openChoiceDetails, openDetails, renderLegend, wireDrawers } from "./drawers.js";
 import { renderExamples, renderResults, renderShopperNotes, wireApi } from "./model.js";
+import { driverScale, driversMarkup } from "./shap.js";
+import { copyText, resultText } from "./share.js";
 
 const DATA_URL = "game_data.json";
 const PHOTO_MANIFEST_URL = "images/manifest.json";
@@ -65,6 +75,9 @@ const SLOW_DATA_MS = 1200;
 const SORT_MS = 360;
 const DRAWER_MS = 280;
 const AUTO_SORT_DELAY_MS = 650;
+const COPIED_MS = 2500;
+const COPY_FAILED = "Could not copy automatically. Copy the text below.";
+const SITE_URL = document.querySelector('meta[property="og:url"]')?.content || window.location.href.split("#")[0];
 
 const SORTS = [
   { key: "dealt", label: "As dealt", value: (card, index) => index },
@@ -79,11 +92,63 @@ const listNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
 function startDeal() {
   if (state.deal.length) graduate();
-  state.deal = drawDeal();
+  state.deal = state.mode === "daily" ? dailyDeal() : drawDeal();
   state.position = 0;
   state.results = [];
   renderRound();
+  saveGame();
   window.scrollTo(0, 0);
+}
+
+// A saved deal comes back where it was left: on the bag page, on an open round, or on a round
+// already answered, shown settled with every tag in place.
+function showDeal(saved) {
+  if (!saved) {
+    startDeal();
+    return;
+  }
+  state.deal = saved.deal;
+  state.position = saved.position;
+  state.results = saved.results;
+  if (state.mode === "daily") state.dailyDate = saved.date;
+  if (dealFinished()) {
+    renderBagPage();
+    return;
+  }
+  renderRound();
+  if (saved.choice !== null) showAnswered(saved.choice);
+}
+
+// The pick of a round still revealing is already recorded, so leaving the reveal unplayed loses
+// nothing: the round comes back settled. The switch stays where it was on screen.
+function switchMode(mode) {
+  if (mode === state.mode) return;
+  const before = dom.stage.querySelector(".modes")?.getBoundingClientRect().top ?? 0;
+  const fromSwitch = Boolean(document.activeElement?.closest(".modes"));
+  cancelReveal();
+  graduate();
+  parkDeal();
+  state.mode = mode;
+  showDeal(unparkDeal(mode));
+  saveGame();
+  const modes = dom.stage.querySelector(".modes");
+  window.scrollTo(0, Math.max(0, modes.getBoundingClientRect().top + window.scrollY - before));
+  (fromSwitch ? modes.querySelector(":checked") : dom.stage.querySelector("h1")).focus({ preventScroll: true });
+}
+
+// A Daily 8 left open past midnight gives way to the new day's as soon as the player is back.
+function refreshDaily() {
+  if (!dailyIsStale() || !state.deal.length || document.querySelector("dialog[open]")) return;
+  cancelReveal();
+  startDeal();
+}
+
+function modesMarkup() {
+  const options = MODES.map(
+    ({ key, label }) =>
+      `<label class="mode"><input type="radio" name="mode" value="${key}"${key === state.mode ? " checked" : ""}><span>${label}</span></label>`,
+  ).join("");
+  return `<div class="modes" role="radiogroup" aria-label="Mode">${options}</div>`;
 }
 
 function updateCounts() {
@@ -159,6 +224,7 @@ function renderRound() {
   dom.stage.innerHTML = `
     <div class="toolbar">
       <h1 class="question" tabindex="-1">Which piece did they buy next?</h1>
+      ${modesMarkup()}
       <dl class="status">
         <div><dt>Shopper</dt><dd>${state.position + 1} of ${state.deal.length}</dd></div>
         <div><dt>You</dt><dd id="status-you">0</dd></div>
@@ -210,26 +276,27 @@ function setVerdict({ headline, note }) {
   dom.stage.querySelector(".verdict-copy").innerHTML = `<h2>${esc(headline)}</h2><p>${esc(note)}</p>`;
 }
 
-// The result is recorded at once and shown on the last beat, so no interruption can lose it.
+function placesOf(round, index) {
+  return {
+    you: index,
+    ai: round.candidates.indexOf(topCard(round, "xgb_rank_in_round")),
+    bought: round.candidates.indexOf(boughtCard(round)),
+  };
+}
+
+// The result is recorded and saved at once and shown on the last beat, so no interruption or
+// reload can lose it.
 function choose(index, { fromKeyboard = false, fromDrawer = false } = {}) {
   if (state.choice !== null) return;
   const round = currentRound();
-  const bought = boughtCard(round);
-  const aiPick = topCard(round, "xgb_rank_in_round");
   const focused = document.activeElement;
   const [aiGap, boughtGap] = ROUND_GAPS_MS;
   state.choice = index;
-  state.results.push({
-    round,
-    choice: index,
-    you: round.candidates[index] === bought,
-    recommender: aiPick === bought,
-    popular: topCard(round, "pop_rank_in_round") === bought,
-  });
-  saveProgress();
+  state.results.push(resultFor(round, index));
+  saveGame();
   revealTags(
     dom.stage.querySelector(".board"),
-    { you: index, ai: round.candidates.indexOf(aiPick), bought: round.candidates.indexOf(bought) },
+    placesOf(round, index),
     [fromDrawer ? DRAWER_MS + aiGap : aiGap, boughtGap],
     (tag) => {
       if (tag === "you") clearTagsOfDock(".photo");
@@ -242,7 +309,21 @@ function choose(index, { fromKeyboard = false, fromDrawer = false } = {}) {
   );
 }
 
-function showResult(round, index) {
+function showAnswered(index) {
+  const round = currentRound();
+  state.choice = index;
+  revealTags(
+    dom.stage.querySelector(".board"),
+    placesOf(round, index),
+    ROUND_GAPS_MS,
+    (tag) => {
+      if (tag === "bought") showResult(round, index, { quiet: true });
+    },
+    { instant: true },
+  );
+}
+
+function showResult(round, index, { quiet = false } = {}) {
   round.candidates.forEach((card, i) => {
     const facts = [card.is_purchased && "bought", i === index && "your pick", card.xgb_rank_in_round === 1 && "AI pick"];
     productAt(i).querySelector(".card-pick").setAttribute("aria-label", cardLabel(card, i, facts));
@@ -258,6 +339,7 @@ function showResult(round, index) {
   emphasise(state.nudgeWhy ? "why" : "next");
   if (state.firstShopper) showClue(round);
   updateCounts();
+  if (quiet) return;
   const { you, recommender } = state.results.at(-1);
   [dom.bagCount, you && byId("status-you"), recommender && byId("status-recommender")].filter(Boolean).forEach(tickCount);
   clearTagsOfDock();
@@ -273,6 +355,7 @@ function next() {
     renderRound();
     dom.stage.querySelector(".question").focus({ preventScroll: true });
   }
+  saveGame();
   window.scrollTo(0, 0);
 }
 
@@ -293,13 +376,18 @@ function historyMarkup(card) {
 
 function metricsMarkup(round, card) {
   const pace = card.signals.item_trend_7d_28d;
+  const drivers = driversMarkup(card, driverScale(round.candidates));
   const rows = [
     ["Ranked", `<span>${ordinal(card.xgb_rank_in_round)} of 4</span><small>${ordinal(card.xgb_rank_overall)} of ${round.pool_size} overall</small>`],
     ["Found in", sourcesMarkup(card)],
     ["Sold last week", `<span>${number.format(card.signals.item_cnt_7d)}</span>${pace == null ? "" : `<small>${pace.toFixed(1)} times its 4-week pace</small>`}`],
     ["In their history", historyMarkup(card)],
+    drivers && ["Score drivers", drivers],
   ];
-  return rows.map(([term, detail]) => `<div><dt>${term}</dt><dd>${detail}</dd></div>`).join("");
+  return rows
+    .filter(Boolean)
+    .map(([term, detail]) => `<div><dt>${term}</dt><dd>${detail}</dd></div>`)
+    .join("");
 }
 
 function whyMarkup(round) {
@@ -428,6 +516,9 @@ function sortWall(key, animate) {
 }
 
 function onStageClick(event) {
+  // The mode switch acts on its change event and puts the whole round away, so a press on it is
+  // not one aimed at the reveal.
+  if (event.target.closest(".modes")) return;
   const product = event.target.closest(".product");
   const name = event.target.closest("[data-action]")?.dataset.action;
   const index = Number(product?.dataset.index);
@@ -445,8 +536,42 @@ function onStageClick(event) {
   else if (name === "why") setWhyOpen(!state.whyOpen);
   else if (name === "reset-why") resetFilters();
   else if (name === "new-deal") startDeal();
+  else if (name === "free-play") switchMode("free");
+  else if (name === "copy-result") copyResult(event.target.closest("[data-action]"));
   else if (name === "retry") load();
   else if (name === "review") openBagDetails(Number(event.target.closest("[data-result]").dataset.result));
+}
+
+function onStageChange(event) {
+  if (event.target.name === "mode") switchMode(event.target.value);
+  else onWhyChange();
+}
+
+// The text goes to the clipboard if the browser allows it. If it does not, the same text is laid
+// out ready to copy by hand, so the press never fails without saying so.
+async function copyResult(button) {
+  const text = resultText(state.results, { date: state.mode === "daily" ? state.dailyDate : null, url: SITE_URL });
+  const copied = await copyText(text);
+  if (!button.isConnected) return;
+  const status = byId("copy-status");
+  window.clearTimeout(state.copiedTimer);
+  byId("copy-fallback").hidden = copied;
+  if (copied) {
+    button.textContent = "Copied";
+    status.textContent = "Copied";
+    state.copiedTimer = window.setTimeout(() => {
+      button.textContent = "Copy result";
+      status.textContent = "";
+    }, COPIED_MS);
+    return;
+  }
+  button.textContent = "Copy result";
+  status.textContent = COPY_FAILED;
+  const field = byId("copy-text");
+  field.value = text;
+  field.rows = text.split("\n").length;
+  field.focus();
+  field.setSelectionRange(0, text.length);
 }
 
 function onRailClick(event) {
@@ -501,6 +626,10 @@ function renderBagPage() {
     })
     .join("");
   const score = (term, hits) => `<div><dt>${term}</dt><dd>${hits} of ${total}</dd></div>`;
+  const onward =
+    state.mode === "daily"
+      ? '<button type="button" class="button" data-action="free-play">Switch to Free play</button>'
+      : `<button type="button" class="button" data-action="new-deal">Next ${total} shoppers</button>`;
   state.choice = null;
   resetWhy();
   dom.rail.hidden = true;
@@ -508,7 +637,10 @@ function renderBagPage() {
   dom.stage.innerHTML = `
     <div class="bag-page">
       <div>
-        <h1 tabindex="-1">Your bag</h1>
+        <div class="bag-head">
+          <h1 tabindex="-1">Your bag</h1>
+          ${modesMarkup()}
+        </div>
         <p class="muted">${bagTotal()}</p>
         <ol class="bag-items">${rows}</ol>
       </div>
@@ -521,7 +653,15 @@ function renderBagPage() {
           ${run >= 2 ? `<div><dt>Longest run</dt><dd>${run} in a row</dd></div>` : ""}
           <div class="summary-result"><dt>Result</dt><dd>${result}</dd></div>
         </dl>
-        <button type="button" class="button" data-action="new-deal">Next ${total} shoppers</button>
+        <div class="summary-actions">
+          <button type="button" class="button button-secondary" data-action="copy-result">Copy result</button>
+          <p class="visually-hidden" id="copy-status" role="status"></p>
+          <div class="copy-fallback" id="copy-fallback" hidden>
+            <p>${COPY_FAILED}</p>
+            <textarea id="copy-text" readonly spellcheck="false" aria-label="Your result"></textarea>
+          </div>
+          ${onward}
+        </div>
       </aside>
     </div>`;
   updateCounts();
@@ -570,6 +710,7 @@ function selectTab(tab) {
   const hash = tab.id === "tab-model" ? "#model" : "#play";
   if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
   window.scrollTo(0, 0);
+  if (!dom.play.hidden) refreshDaily();
   offerDemo();
 }
 
@@ -656,6 +797,7 @@ async function load() {
   state.rounds.forEach((round) => {
     [...round.history, ...round.candidates].forEach((article) => state.articles.set(article.article_id, article));
   });
+  indexRounds();
   renderResults();
   renderShopperNotes();
   renderExamples();
@@ -667,25 +809,30 @@ async function load() {
   const saved = readProgress(state.rounds.length);
   state.order = saved ? saved.order : openingOrder();
   state.cursor = saved ? Math.min(saved.cursor, state.order.length) : 0;
+  // Nothing saved is restored until the demo has been seen, so a first visit opens on Free play.
   state.firstShopper = !hasSeenOnboarding();
-  startDeal();
+  state.mode = state.firstShopper ? "free" : readMode();
+  showDeal(state.firstShopper ? null : unparkDeal(state.mode));
   state.demoDue = state.firstShopper && canDemo();
   offerDemo();
 }
 
 wireNetworkHint();
 wireTabs();
-wireDrawers({ choose, startDeal, selectTab });
+wireDrawers({ choose, startDeal, selectTab, switchMode });
 wireDemo();
 wireApi();
 dom.rail.addEventListener("click", onRailClick);
 dom.stage.addEventListener("click", onStageClick);
-dom.stage.addEventListener("change", onWhyChange);
+dom.stage.addEventListener("change", onStageChange);
 ["pointerdown", "focusin"].forEach((type) => {
   dom.stage.addEventListener(type, (event) => {
     if (event.target.closest("#why")) cancelAutoSort();
   });
 });
 document.addEventListener("keydown", onKeydown);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !dom.play.hidden) refreshDaily();
+});
 document.addEventListener("error", onPhotoError, true);
 load();

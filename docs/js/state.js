@@ -1,9 +1,18 @@
-// The game's state, the page elements every module uses, and the saved progress. Imports nothing,
-// so every other module can import it.
+// The game's state, the page elements every module uses, and the saved progress. Imports only the
+// Daily 8 arithmetic, which touches no page, so every other module can import it.
+
+import { dailyIds, localDate } from "./daily.js";
 
 const DEAL_SIZE = 8;
 const PROGRESS_KEY = "nwb-progress-v1";
 const ONBOARD_KEY = "nwb-onboarded-v3";
+const MODE_KEY = "nwb-mode-v1";
+const DEAL_KEYS = { free: "nwb-deal-free-v1", daily: "nwb-deal-daily-v1" };
+
+export const MODES = [
+  { key: "free", label: "Free play" },
+  { key: "daily", label: "Daily 8" },
+];
 
 export const OPENING_ROUND_ID = 27;
 
@@ -48,6 +57,10 @@ export const phone = window.matchMedia("(max-width: 599px)");
 export const state = {
   data: null,
   rounds: [],
+  roundIndex: new Map(),
+  mode: "free",
+  dailyDate: "",
+  parked: { free: null, daily: null },
   order: [],
   cursor: 0,
   deal: [],
@@ -70,6 +83,7 @@ export const state = {
   hdPhotos: new Set(),
   slowNet: false,
   nextUid: 0,
+  copiedTimer: 0,
 };
 
 export const byId = (id) => document.getElementById(id);
@@ -106,28 +120,130 @@ function range(n) {
   return Array.from({ length: n }, (_, i) => i);
 }
 
-export function readProgress(total) {
+// Storage can be refused, full, or hold text from an older version, so reading never throws.
+function readSaved(key) {
   try {
-    const saved = JSON.parse(window.localStorage.getItem(PROGRESS_KEY) || "null");
-    const valid =
-      saved &&
-      saved.total === total &&
-      Number.isInteger(saved.cursor) &&
-      Array.isArray(saved.order) &&
-      saved.order.length > 0 &&
-      saved.order.every((i) => Number.isInteger(i) && i >= 0 && i < total);
-    return valid ? saved : null;
+    return JSON.parse(window.localStorage.getItem(key) || "null");
   } catch (error) {
     return null;
   }
 }
 
-export function saveProgress() {
-  try {
-    window.localStorage.setItem(PROGRESS_KEY, JSON.stringify({ total: state.rounds.length, order: state.order, cursor: state.cursor }));
-  } catch (error) {
-    /* Private windows may refuse storage; the game then forgets which shoppers were seen. */
+export function readProgress(total) {
+  const saved = readSaved(PROGRESS_KEY);
+  const valid =
+    saved &&
+    saved.total === total &&
+    Number.isInteger(saved.cursor) &&
+    Array.isArray(saved.order) &&
+    saved.order.length > 0 &&
+    saved.order.every((i) => Number.isInteger(i) && i >= 0 && i < total);
+  return valid ? saved : null;
+}
+
+export function readMode() {
+  const saved = readSaved(MODE_KEY);
+  return MODES.some(({ key }) => key === saved) ? saved : "free";
+}
+
+function roundIds() {
+  return state.rounds.map((round) => round.round_id);
+}
+
+export function indexRounds() {
+  state.roundIndex = new Map(state.rounds.map((round, i) => [round.round_id, i]));
+}
+
+export function resultFor(round, choice) {
+  const bought = boughtCard(round);
+  return {
+    round,
+    choice,
+    you: round.candidates[choice] === bought,
+    recommender: topCard(round, "xgb_rank_in_round") === bought,
+    popular: topCard(round, "pop_rank_in_round") === bought,
+  };
+}
+
+// Rounds are saved by id rather than by place in the file, so a rebuilt file cannot quietly swap
+// one shopper for another. A saved deal that does not fit together in every part is dropped.
+export function readDeal(mode) {
+  const saved = readSaved(DEAL_KEYS[mode]);
+  if (!saved || typeof saved !== "object") return null;
+  const { deal, position, results, choice } = saved;
+  const size = Math.min(DEAL_SIZE, state.rounds.length);
+  if (!Array.isArray(deal) || deal.length !== size || !Array.isArray(results)) return null;
+  const indices = deal.map((id) => state.roundIndex.get(id));
+  if (indices.some((i) => i === undefined) || new Set(indices).size !== size) return null;
+  if (mode === "daily") {
+    const today = localDate();
+    if (saved.date !== today || dailyIds(roundIds(), today, size).some((id, i) => id !== deal[i])) return null;
   }
+  if (!Number.isInteger(position) || position < 0 || position > size) return null;
+  const answered = choice !== null;
+  if (answered && !(Number.isInteger(choice) && position < size)) return null;
+  if (results.length !== position + (answered ? 1 : 0)) return null;
+  const fits = (result, i) =>
+    Boolean(result) &&
+    result.round_id === deal[i] &&
+    Number.isInteger(result.choice) &&
+    result.choice >= 0 &&
+    result.choice < state.rounds[indices[i]].candidates.length;
+  if (!results.every(fits) || (answered && results[position].choice !== choice)) return null;
+  return {
+    deal: indices,
+    position,
+    results: results.map((result, i) => resultFor(state.rounds[indices[i]], result.choice)),
+    choice,
+    date: mode === "daily" ? saved.date : "",
+  };
+}
+
+function write(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch (error) {
+    /* Private windows may refuse storage; the game then starts afresh on the next visit. */
+  }
+}
+
+// Nothing is written until the demo is behind a first visit, so reloading halfway through it
+// opens on the same shopper with the demo over it, and does not use up the opening shoppers.
+export function saveGame() {
+  if (!hasSeenOnboarding()) return;
+  const deal = {
+    deal: state.deal.map((i) => state.rounds[i].round_id),
+    position: state.position,
+    results: state.results.map(({ round, choice }) => ({ round_id: round.round_id, choice })),
+    choice: state.choice,
+  };
+  if (state.mode === "daily") deal.date = state.dailyDate;
+  write(PROGRESS_KEY, { total: state.rounds.length, order: state.order, cursor: state.cursor });
+  write(MODE_KEY, state.mode);
+  write(DEAL_KEYS[state.mode], deal);
+}
+
+// Keeps the mode being left in memory too, so switching back works where storage does not.
+export function parkDeal() {
+  const { deal, position, results, choice } = state;
+  state.parked[state.mode] = { deal, position, results, choice, date: state.mode === "daily" ? state.dailyDate : "" };
+}
+
+// The deal a mode was left on, unless it is a Daily 8 from an earlier date.
+export function unparkDeal(mode) {
+  const parked = state.parked[mode] || readDeal(mode);
+  state.parked[mode] = null;
+  if (!parked || (mode === "daily" && parked.date !== localDate())) return null;
+  return parked;
+}
+
+export function dailyDeal() {
+  state.dailyDate = localDate();
+  return dailyIds(roundIds(), state.dailyDate, DEAL_SIZE).map((id) => state.roundIndex.get(id));
+}
+
+export function dailyIsStale() {
+  return state.mode === "daily" && state.dailyDate !== localDate();
 }
 
 // New players open on a shopper with a clear clue. The few shoppers who own a piece from the
@@ -141,9 +257,8 @@ export function openingOrder() {
   return shuffle(range(state.rounds.length)).sort((a, b) => group(a) - group(b));
 }
 
-// Deals walk through a shuffled order of every round, so a player meets each shopper once
-// before any comes back. A first visit is saved once the demo is behind it, so reloading halfway
-// through the demo does not use up the opening shoppers.
+// Free play walks through a shuffled order of every round, so a player meets each shopper once
+// before any comes back.
 export function drawDeal() {
   const total = state.rounds.length;
   const size = Math.min(DEAL_SIZE, total);
@@ -154,7 +269,6 @@ export function drawDeal() {
     state.cursor = size - deal.length;
     deal.push(...state.order.slice(0, state.cursor));
   }
-  if (hasSeenOnboarding()) saveProgress();
   return deal;
 }
 
@@ -200,5 +314,5 @@ export function markOnboarded() {
   } catch (error) {
     /* Private windows may refuse storage; the demo then runs again on the next visit. */
   }
-  saveProgress();
+  saveGame();
 }

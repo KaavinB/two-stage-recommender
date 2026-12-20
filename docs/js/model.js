@@ -1,7 +1,7 @@
 // The model page and, when the page is served by the recommender, its live API explorer.
 
 import { byId, OPENING_ROUND_ID, SOURCES, state } from "./state.js";
-import { colourLine, esc, garment, lowerFirst, number, pieces, productTitle, shopperName } from "./format.js";
+import { colourLine, esc, garment, lowerFirst, number, pieces, priceLabel, productTitle, shopperName } from "./format.js";
 
 const API_TIMEOUT_MS = 2500;
 
@@ -177,21 +177,45 @@ function timingsMarkup(timings, roundTripMs) {
     <p class="muted">Round trip from this browser: ${roundTripMs.toFixed(1)} ms</p>`;
 }
 
+// The API's catalogue fields for the article, with the game's own copy on top when the piece is
+// also in the game. Null when neither knows more than the id, as with a bundle built before
+// item metadata existed.
+function catalogueArticle(articleId, details) {
+  const fromApi = details && details.article_id === articleId ? details : {};
+  const article = { ...fromApi, ...state.articles.get(articleId), article_id: articleId };
+  return article.prod_name || article.detail_desc || article.product_type_name ? article : null;
+}
+
+function itemMarkup(articleId, details) {
+  const article = catalogueArticle(articleId, details);
+  if (!article) {
+    return `<li class="is-bare"><div><p>Art. no. ${esc(articleId)}</p><p class="muted">Not one of the pieces in the game</p></div></li>`;
+  }
+  const lines = [colourLine(article), article.department_name, `Art. no. ${articleId}`].filter(Boolean);
+  const price = priceLabel(article);
+  return `
+    <li>
+      <div class="photo">${garment(article, { loading: "lazy" })}</div>
+      <div>
+        <p>${esc(productTitle(article))}</p>
+        ${price ? `<p class="strong">${esc(price)}</p>` : ""}
+        ${lines.map((line) => `<p class="muted">${esc(line)}</p>`).join("")}
+      </div>
+    </li>`;
+}
+
 async function recommend(customerId, k) {
   const target = byId("api-result");
   target.innerHTML = '<p class="muted">Loading</p>';
   const started = performance.now();
   try {
-    const body = await fetchJson(`recommend/${encodeURIComponent(customerId)}?k=${k}&include_timings=true`, API_TIMEOUT_MS * 4);
+    const body = await fetchJson(
+      `recommend/${encodeURIComponent(customerId)}?k=${k}&include_timings=true&include_metadata=true`,
+      API_TIMEOUT_MS * 4,
+    );
     const roundTripMs = performance.now() - started;
-    const items = body.items
-      .map((articleId) => {
-        const article = state.articles.get(articleId);
-        return article
-          ? `<li><div class="photo">${garment(article, { loading: "lazy" })}</div><div><p>${esc(productTitle(article))}</p><p class="muted">${esc(colourLine(article))}</p><p class="muted">Art. no. ${esc(articleId)}</p></div></li>`
-          : `<li><div class="photo"></div><div><p>Art. no. ${esc(articleId)}</p><p class="muted">Not one of the pieces in the game</p></div></li>`;
-      })
-      .join("");
+    const details = Array.isArray(body.item_details) ? body.item_details : [];
+    const items = body.items.map((articleId, i) => itemMarkup(articleId, details[i])).join("");
     const source =
       body.source === "ranked" ? "ranked for this customer" : "from last week's best sellers, because this id has no past orders";
     target.innerHTML = `

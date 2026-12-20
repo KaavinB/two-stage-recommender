@@ -145,6 +145,15 @@ small {
   color: var(--color-text-muted);
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .strong {
   font-weight: 500;
 }
@@ -468,10 +477,62 @@ button.past:hover .past-title {
   font-variant-numeric: tabular-nums;
 }
 
+.modes {
+  display: flex;
+  margin-left: auto;
+}
+
+.mode {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mode + .mode {
+  border-left: 0;
+}
+
+.mode input {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.mode:hover {
+  background: var(--color-surface);
+}
+
+.mode:has(:checked) {
+  background: var(--color-text);
+  color: var(--color-page);
+  cursor: default;
+}
+
+.mode:has(:focus-visible) {
+  outline: 2px solid var(--color-text);
+  outline-offset: 2px;
+}
+
 .board {
   display: grid;
   grid-template-columns: repeat(var(--pieces), minmax(0, 1fr));
-  grid-template-rows: auto minmax(var(--caption-height), auto) minmax(var(--dock-height), auto) repeat(4, auto);
+  grid-template-rows: auto minmax(var(--caption-height), auto) minmax(var(--dock-height), auto) repeat(5, auto);
   column-gap: var(--photo-gap);
 }
 
@@ -886,6 +947,76 @@ button.past:hover .past-title {
   display: block;
 }
 
+.metrics div:has(> dd > .drivers) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.metrics dd > .drivers {
+  display: grid;
+  margin: 2px 0 0;
+  container-type: inline-size;
+}
+
+.drivers li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.driver-value {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.driver-bar {
+  grid-column: 1 / -1;
+  position: relative;
+  height: 5px;
+  margin-top: 1px;
+  background: linear-gradient(var(--color-bar), var(--color-bar)) 50% 0 / 1px 100% no-repeat;
+}
+
+.driver-bar span {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+}
+
+@container (min-width: 233px) {
+  .drivers li {
+    grid-template-columns: 11em minmax(0, 1fr) 2.75em;
+    column-gap: 6px;
+  }
+
+  .driver-bar {
+    grid-area: 1 / 2;
+    height: auto;
+    margin: -2px 0;
+  }
+
+  .driver-value {
+    grid-area: 1 / 3;
+  }
+
+  .driver-bar span {
+    top: 7px;
+    bottom: 7px;
+  }
+}
+
+.drivers .is-up .driver-bar span {
+  left: 50%;
+  background: var(--color-bought);
+}
+
+.drivers .is-down .driver-bar span {
+  right: 50%;
+  background: var(--color-text-muted);
+}
+
 [data-source].is-off {
   color: var(--color-text-muted);
   text-decoration: line-through;
@@ -958,7 +1089,14 @@ button.past:hover .past-title {
   line-height: 32px;
 }
 
-.bag-page h1 + p {
+.bag-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+}
+
+.bag-head + p {
   margin-top: 4px;
 }
 
@@ -1018,8 +1156,45 @@ button.past:hover .past-title {
   font-weight: 500;
 }
 
-.summary .button {
+.summary-actions {
+  display: grid;
+  gap: 8px;
   margin-top: 20px;
+}
+
+.copy-fallback p {
+  margin-bottom: 8px;
+}
+
+.copy-fallback textarea {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--color-text);
+  border-radius: 0;
+  background: var(--color-page);
+  color: var(--color-text);
+  font: 13px/20px ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  field-sizing: content;
+  resize: none;
+}
+
+.copy-fallback textarea:focus-visible {
+  outline-offset: 0;
+}
+
+.copy-buffer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  font-size: 16px;
+  opacity: 0;
 }
 
 .drawer {
@@ -1807,6 +1982,10 @@ thead th {
   margin-bottom: 12px;
 }
 
+#api-result .is-bare > div {
+  grid-column: 2;
+}
+
 .footer {
   padding: 40px var(--gutter) 32px;
   border-top: 1px solid var(--color-line);
@@ -1901,6 +2080,21 @@ thead th {
   }
 }
 
+@media (min-width: 600px) and (max-width: 759px) {
+  .toolbar {
+    flex-wrap: wrap;
+    padding-block: 10px 8px;
+  }
+
+  .question {
+    flex-basis: 100%;
+  }
+
+  .toolbar .modes {
+    margin-left: 0;
+  }
+}
+
 @media (max-width: 599px) {
   :root {
     --header-height: 88px;
@@ -1959,6 +2153,18 @@ thead th {
     flex-direction: column;
     align-items: flex-start;
     padding: 12px var(--inset) 10px;
+  }
+
+  .bag-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+
+  .toolbar .modes,
+  .bag-head .modes {
+    order: -1;
+    margin: 0 0 12px;
   }
 
   .stage {
@@ -2097,6 +2303,10 @@ thead th {
   .metrics dd > * {
     display: inline-block;
     margin-right: 6px;
+  }
+
+  .metrics div:has(> dd > .drivers) {
+    margin-top: 6px;
   }
 
   .why {
@@ -2617,7 +2827,16 @@ thead th {
 
 @media (forced-colors: active) {
   .bar,
+  .driver-bar,
+  .driver-bar span,
   .check input:checked::before {
     forced-color-adjust: none;
+  }
+
+  .mode:has(:checked) {
+    forced-color-adjust: none;
+    border-color: SelectedItem;
+    background: SelectedItem;
+    color: SelectedItemText;
   }
 }

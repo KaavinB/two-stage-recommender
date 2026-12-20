@@ -796,6 +796,104 @@ def test_two_drawings_never_share_an_svg_id():
     assert set(first).isdisjoint(second)
 
 
+# Imported from a data URL, which Node always reads as an ES module, so this works whatever
+# version of Node guesses about a bare .js file. Only for modules that import nothing.
+def evaluate_site_module(module, expression):
+    program = f"""
+    const fs = await import("node:fs");
+    const source = fs.readFileSync(process.argv[1], "utf8");
+    const m = await import("data:text/javascript," + encodeURIComponent(source));
+    console.log(JSON.stringify({expression}));
+    """
+    result = subprocess.run(
+        [NODE, "--input-type=module", "-e", program, str(SITE_DIR / module)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_daily_deal_hash_matches_the_published_fnv1a_vectors():
+    hashes = evaluate_site_module("js/daily.js", '["", "a", "foobar"].map(m.fnv1a)')
+
+    assert hashes == [0x811C9DC5, 0xE40C292C, 0xBF9CF968]
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_daily_deal_is_fixed_by_the_date_alone():
+    ids = "Array.from({ length: 50 }, (_, i) => i + 1)"
+
+    deal, again, from_reversed, next_day = evaluate_site_module(
+        "js/daily.js",
+        f"""[
+          m.dailyIds({ids}, "2026-12-20", 8),
+          m.dailyIds({ids}, "2026-12-20", 8),
+          m.dailyIds({ids}.reverse(), "2026-12-20", 8),
+          m.dailyIds({ids}, "2026-12-21", 8),
+        ]""",
+    )
+
+    assert len(deal) == len(set(deal)) == 8
+    assert set(deal) <= set(range(1, 51))
+    assert deal == again == from_reversed
+    assert next_day != deal
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_daily_date_is_the_local_calendar_day_padded():
+    dates = evaluate_site_module(
+        "js/daily.js",
+        "[m.localDate(new Date(2026, 0, 5, 0, 1)), m.localDate(new Date(2026, 11, 20, 23, 59))]",
+    )
+
+    assert dates == ["2026-01-05", "2026-12-20"]
+
+
+SHARE_URL = "https://kaavinb.github.io/two-stage-recommender/"
+SHARE_RESULTS = """
+[[1, 1, 0], [1, 0, 0], [0, 1, 0], [1, 1, 1], [1, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]].map(
+  ([you, recommender, popular]) => ({ you: !!you, recommender: !!recommender, popular: !!popular })
+)
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize(
+    ("date", "title"),
+    [("2026-12-20", "Next Week's Bag (Daily 2026-12-20)"), (None, "Next Week's Bag")],
+)
+def test_copied_result_shows_each_pick_as_a_square_and_links_the_game(date, title):
+    options = json.dumps({"date": date, "url": SHARE_URL})
+
+    text = evaluate_site_module("js/share.js", f"m.resultText({SHARE_RESULTS}, {options})")
+
+    assert text == "\n".join(
+        [
+            title,
+            "You  ■■□■■□■■  6/8",
+            "AI   ■□■■□■■□  5/8",
+            "Best sellers   1/8",
+            SHARE_URL,
+        ]
+    )
+
+
+# Sentence case words, so no feature name such as "ci_buy_cnt" ever reaches the page.
+PLAIN_LABEL = re.compile(r"[A-Z0-9][a-z0-9 -]*")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_every_ranker_feature_has_its_own_plain_english_label():
+    labels = evaluate_site_module("js/shap.js", "m.FEATURE_LABELS")
+    not_plain = [label for label in labels.values() if not PLAIN_LABEL.fullmatch(label)]
+
+    assert set(labels) == set(RANKER_FEATURE_NAMES)
+    assert not_plain == []
+    assert len(set(labels.values())) == len(labels)
+
+
 def test_export_game_images_resizes_to_webp_and_writes_manifest(tmp_path):
     from PIL import Image
 

@@ -160,7 +160,7 @@ make docker-run
                 <tbody>
                   <tr><td><code>GET /health</code></td><td><code>{"status": "ok"}</code> once the model has loaded</td></tr>
                   <tr><td><code>GET /customers/sample?limit=12</code></td><td>Customer ids with and without a purchase history</td></tr>
-                  <tr><td><code>GET /recommend/{customer_id}?k=10&amp;include_timings=true</code></td><td>The top <code>k</code> article ids, whether they were ranked or fell back to best sellers, and the milliseconds each step took</td></tr>
+                  <tr><td><code>GET /recommend/{customer_id}?k=10<wbr>&amp;include_timings=true<wbr>&amp;include_metadata=true</code></td><td>The top <code>k</code> article ids and whether they were ranked or fell back to best sellers. <code>include_timings</code> adds the milliseconds each step took. <code>include_metadata</code> adds <code>item_details</code>, each article's name, type, colour, department, description and price, for any of the 105,542 catalogue items.</td></tr>
                 </tbody>
               </table>
             </div>
