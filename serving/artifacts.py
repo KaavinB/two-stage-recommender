@@ -6,10 +6,12 @@ A serving bundle is one directory holding
   arrays indexed by ``item_idx`` or ``customer_idx`` and per-customer (and, for the item-item
   co-purchase graph, per-item) rows in CSR layout;
 * the models: ``user_tower.pt``, ``faiss_flat.index`` and ``ranker.json``;
+* ``item_metadata.parquet``: every item's display fields (name, type, colour, ... and retail
+  price), read only for requests that ask for item details;
 * ``bundle_metadata.json`` and ``test_customer_ids.txt`` (customers for load tests).
 
-Loading the bundle is a handful of ``np.load`` calls, so a server starts in seconds instead of
-parsing Parquet. A request assembles exactly the base signals offline feature building joins
+Loading the bundle is a handful of ``np.load`` calls plus one small Parquet table, so a server
+starts in seconds. A request assembles exactly the base signals offline feature building joins
 (``ranking.features.build_candidate_features``) and passes them through the same
 ``common.features.build_feature_matrix``. This module imports neither PySpark nor pandas, and
 MLflow only when models come from the Model Registry.
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import tempfile
 import time
@@ -38,6 +41,7 @@ import faiss
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.csv as pa_csv
 import pyarrow.parquet as pq
 import xgboost as xgb
 
@@ -90,6 +94,7 @@ if TYPE_CHECKING:
     from mlflow import MlflowClient
 
 FEATURE_STORE_FILE = "feature_store.npz"
+ITEM_METADATA_FILE = "item_metadata.parquet"
 BUNDLE_METADATA_FILE = "bundle_metadata.json"
 TEST_CUSTOMER_IDS_FILE = "test_customer_ids.txt"
 MLMODEL_FILE = "MLmodel"
@@ -119,6 +124,22 @@ ITEM_ATTRIBUTE_COLUMNS: tuple[str, ...] = tuple(
         ]
     )
 )
+# Display fields and price scale of articles, as ``evaluation.export_game_data`` shows them in
+# the "Next Week's Bag" game; that module pulls in Spark, which serving never imports.
+ARTICLE_FIELDS: tuple[str, ...] = (
+    "prod_name",
+    "product_type_name",
+    "colour_group_name",
+    "graphical_appearance_name",
+    "department_name",
+    "index_group_name",
+    "detail_desc",
+)
+# The Kaggle dataset divides every price by 590; multiplying back recovers the retail price
+# points (0.0508305 * 590 = 29.99). The currency is not published.
+PRICE_SCALE = 590
+ITEM_DETAIL_FIELDS: tuple[str, ...] = ("article_id", *ARTICLE_FIELDS, "price_display")
+ITEM_METADATA_SCHEMA = pa.schema([(name, pa.string()) for name in ITEM_DETAIL_FIELDS])
 _AFFINITY_SNAPSHOT_HINT = (
     "write it with `python -m ranking.features --data-dir <data-dir> --weeks "
     "--export-serving-affinities` (or `ranking.features.export_serving_affinities`)"
@@ -568,6 +589,107 @@ def build_feature_store(data_dir: Path, snapshot: str = SERVING_SNAPSHOT) -> Fea
     )
 
 
+def price_display(mean_price: float | None) -> str | None:
+    """A Kaggle mean price as the retail price it scales back to (``$29.99``); None when the
+    snapshot has no price."""
+    if mean_price is None or not math.isfinite(mean_price):
+        return None
+    return f"${mean_price * PRICE_SCALE:.2f}"
+
+
+def _read_article_fields(path: Path) -> pa.Table:
+    """``article_id`` and ``ARTICLE_FIELDS`` of the raw articles CSV as text (so ids keep their
+    leading zeros), trimmed, with empty values as nulls."""
+    columns = ["article_id", *ARTICLE_FIELDS]
+    articles = pa_csv.read_csv(
+        path,
+        parse_options=pa_csv.ParseOptions(newlines_in_values=True),
+        convert_options=pa_csv.ConvertOptions(
+            column_types=dict.fromkeys(columns, pa.string()), include_columns=columns
+        ),
+    )
+    cleaned = {"article_id": articles.column("article_id")}
+    for name in ARTICLE_FIELDS:
+        text = pc.utf8_trim_whitespace(articles.column(name))
+        cleaned[name] = pc.if_else(pc.equal(text, ""), pa.scalar(None, pa.string()), text)
+    return pa.table(cleaned)
+
+
+def build_item_metadata(
+    data_dir: Path, item_article_ids: np.ndarray, snapshot: str = SERVING_SNAPSHOT
+) -> pa.Table:
+    """``ITEM_METADATA_SCHEMA`` rows of the items ``1..`` of ``item_article_ids`` (index 0 is
+    padding), in ``item_idx`` order.
+
+    The ``ARTICLE_FIELDS`` come from ``data/raw/articles.csv`` and stay null for an article it
+    lacks, or for every article without that file; ``price_display`` is the snapshot's
+    ``item_mean_price`` as a retail price.
+    """
+    paths = DataPaths(data_dir)
+    article_ids = pa.array(item_article_ids[1:].tolist(), pa.string())
+    columns: dict[str, pa.Array | pa.ChunkedArray] = {"article_id": article_ids}
+    if paths.raw_articles.exists():
+        articles = _read_article_fields(paths.raw_articles)
+        rows = pc.index_in(article_ids, value_set=articles.column("article_id").combine_chunks())
+        columns |= {name: articles.column(name).take(rows) for name in ARTICLE_FIELDS}
+    else:
+        columns |= {name: pa.nulls(len(article_ids), pa.string()) for name in ARTICLE_FIELDS}
+
+    item_stats = _read_table(paths.snapshot(snapshot).item_stats, ["item_idx", "item_mean_price"])
+    mean_prices = np.full(len(item_article_ids), np.nan)
+    mean_prices[_int_column(item_stats, "item_idx", 1, len(article_ids))] = (
+        item_stats.column("item_mean_price").cast(pa.float64()).to_numpy()
+    )
+    columns["price_display"] = pa.array(
+        [price_display(price) for price in mean_prices[1:].tolist()], pa.string()
+    )
+    return pa.table(columns, schema=ITEM_METADATA_SCHEMA)
+
+
+@dataclass(frozen=True)
+class ItemMetadata:
+    """Display fields of catalogue articles: ``table`` holds one row per article and ``rows``
+    maps each ``article_id`` to its row.
+
+    The table stays in Arrow memory with its repetitive text dictionary-encoded, so the full
+    catalogue costs a few megabytes; only the rows a request asks for become Python objects.
+    """
+
+    table: pa.Table
+    rows: dict[str, int]
+
+    @classmethod
+    def from_table(cls, table: pa.Table) -> ItemMetadata:
+        article_ids = table.column("article_id").to_pylist()
+        rows = {article_id: row for row, article_id in enumerate(article_ids)}
+        if len(rows) != len(article_ids):
+            raise ValueError("item metadata article_id must be unique")
+        return cls(table, rows)
+
+    @classmethod
+    def empty(cls) -> ItemMetadata:
+        return cls.from_table(ITEM_METADATA_SCHEMA.empty_table())
+
+    @classmethod
+    def load(cls, path: Path) -> ItemMetadata:
+        """The table at ``path``, or no articles when the file is missing (bundles exported
+        before item metadata existed)."""
+        if not Path(path).exists():
+            return cls.empty()
+        return cls.from_table(pq.read_table(path, read_dictionary=ITEM_DETAIL_FIELDS[1:]))
+
+    def details(self, article_ids: Sequence[str]) -> list[dict[str, str | None]]:
+        """Each article's fields, in the order of ``article_ids``; just ``{"article_id": id}``
+        for an id without a row."""
+        rows = [self.rows.get(article_id) for article_id in article_ids]
+        known = pa.array([row for row in rows if row is not None], pa.int64())
+        records = iter(self.table.take(known).to_pylist())
+        return [
+            {"article_id": article_id} if row is None else next(records)
+            for article_id, row in zip(article_ids, rows, strict=True)
+        ]
+
+
 @dataclass(frozen=True)
 class ModelFiles:
     """Local copies of the three serving models and where each came from."""
@@ -697,7 +819,8 @@ def _timed(timings: dict[str, float], step: str) -> Iterator[None]:
 
 
 class ArtifactStore:
-    """The serving models and feature store held in memory, with one method per request step.
+    """The serving models, feature store and item metadata held in memory, with one method per
+    request step.
 
     Safe to share between request threads: every method only reads the arrays and models.
     """
@@ -712,6 +835,7 @@ class ArtifactStore:
         device: str = "cpu",
         retrieval_source: str = "",
         ranker_source: str = "",
+        item_metadata: ItemMetadata | None = None,
     ) -> None:
         dim = user_tower.item_emb.embedding_dim
         n_tower_items = user_tower.item_emb.num_embeddings - 1
@@ -743,12 +867,17 @@ class ArtifactStore:
         self.device = device
         self.retrieval_source = retrieval_source
         self.ranker_source = ranker_source
+        self.item_metadata = item_metadata if item_metadata is not None else ItemMetadata.empty()
         self.ranker_feature_names: tuple[str, ...] = tuple(ranker.feature_names or ())
         self._ranker_feature_indices = model_feature_indices(ranker, RANKER_FEATURE_NAMES)
 
     @classmethod
     def from_features(
-        cls, features: FeatureStore, model_files: ModelFiles, device: str = "cpu"
+        cls,
+        features: FeatureStore,
+        model_files: ModelFiles,
+        device: str = "cpu",
+        item_metadata: ItemMetadata | None = None,
     ) -> ArtifactStore:
         """``features`` served with the models in ``model_files``."""
         user_tower, config = load_user_tower_artifact(model_files.user_tower, map_location=device)
@@ -761,14 +890,21 @@ class ArtifactStore:
             device=device,
             retrieval_source=model_files.retrieval_source,
             ranker_source=model_files.ranker_source,
+            item_metadata=item_metadata,
         )
 
     @classmethod
     def load(cls, bundle_dir: Path, device: str = "cpu") -> ArtifactStore:
-        """The bundle written by ``export_serving_bundle``."""
+        """The bundle written by ``export_serving_bundle``; a bundle without item metadata
+        serves item details that hold only the ``article_id``."""
         bundle_dir = Path(bundle_dir)
         features = FeatureStore.load(bundle_dir / FEATURE_STORE_FILE)
-        return cls.from_features(features, local_model_files(bundle_dir, bundle_dir), device)
+        return cls.from_features(
+            features,
+            local_model_files(bundle_dir, bundle_dir),
+            device,
+            ItemMetadata.load(bundle_dir / ITEM_METADATA_FILE),
+        )
 
     @classmethod
     def from_mlflow(
@@ -781,8 +917,11 @@ class ArtifactStore:
         ranker_version: str | None = None,
         device: str = "cpu",
     ) -> ArtifactStore:
-        """The bundle's feature store with both models from the MLflow Model Registry."""
-        features = FeatureStore.load(Path(feature_bundle_dir) / FEATURE_STORE_FILE)
+        """The bundle's feature store and item metadata with both models from the MLflow Model
+        Registry."""
+        feature_bundle_dir = Path(feature_bundle_dir)
+        features = FeatureStore.load(feature_bundle_dir / FEATURE_STORE_FILE)
+        item_metadata = ItemMetadata.load(feature_bundle_dir / ITEM_METADATA_FILE)
         with tempfile.TemporaryDirectory(prefix="serving-models-") as tmp:
             model_files = download_registered_models(
                 tracking_uri,
@@ -792,7 +931,12 @@ class ArtifactStore:
                 retrieval_version,
                 ranker_version,
             )
-            return cls.from_features(features, model_files, device)
+            return cls.from_features(features, model_files, device, item_metadata)
+
+    def item_details(self, article_ids: Sequence[str]) -> list[dict[str, str | None]]:
+        """The ``ITEM_DETAIL_FIELDS`` of each of ``article_ids``, in order; just
+        ``{"article_id": id}`` for an article without metadata."""
+        return self.item_metadata.details(article_ids)
 
     def lookup_customer(self, customer_id: str) -> CustomerLookup | None:
         """The customer's index, newest-first history and age bucket; None for an unknown
@@ -939,7 +1083,9 @@ def export_serving_bundle(
     Models come from ``retrieval_dir`` and ``ranking_dir`` or, when both model names are given,
     from the Model Registry at ``tracking_uri`` (latest versions unless pinned). Features and
     models are checked for compatibility by building an ``ArtifactStore`` before anything is
-    written to ``output_dir``.
+    written to ``output_dir``. Item metadata covers every item; without
+    ``data/raw/articles.csv`` it holds only ids and prices (``n_named_items`` counts the items
+    with a ``prod_name``).
     """
     use_registry = retrieval_model_name is not None or ranker_model_name is not None
     if use_registry and None in (tracking_uri, retrieval_model_name, ranker_model_name):
@@ -951,6 +1097,7 @@ def export_serving_bundle(
         raise ValueError("pass retrieval_dir and ranking_dir, or registered model names")
     output_dir = Path(output_dir)
     features = build_feature_store(data_dir, snapshot)
+    item_metadata = build_item_metadata(data_dir, features.item_article_ids, snapshot)
 
     with tempfile.TemporaryDirectory(prefix="serving-models-") as tmp:
         if use_registry:
@@ -968,6 +1115,7 @@ def export_serving_bundle(
 
         output_dir.mkdir(parents=True, exist_ok=True)
         features.save(output_dir / FEATURE_STORE_FILE)
+        pq.write_table(item_metadata, output_dir / ITEM_METADATA_FILE)
         shutil.copyfile(model_files.user_tower, output_dir / USER_TOWER_FILE)
         shutil.copyfile(model_files.faiss_index, output_dir / FLAT_INDEX_FILE)
         shutil.copyfile(model_files.ranker, output_dir / RANKER_FILE)
@@ -990,6 +1138,7 @@ def export_serving_bundle(
         },
         "n_copurchase_edges": len(features.copurchase.neighbors),
         "n_copurchase_seed_items": int((np.diff(features.copurchase.offsets) > 0).sum()),
+        "n_named_items": item_metadata.num_rows - item_metadata.column("prod_name").null_count,
         "retrieval_source": model_files.retrieval_source,
         "ranker_source": model_files.ranker_source,
         "n_test_customer_ids": len(test_ids),

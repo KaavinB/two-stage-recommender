@@ -6,7 +6,7 @@ in ``SERVING_BUNDLE_DIR`` (default ``artifacts/serving``). When ``MLFLOW_TRACKIN
 feature store with both models from the MLflow Model Registry instead, at the latest versions
 unless ``MLFLOW_RETRIEVAL_VERSION`` or ``MLFLOW_RANKER_VERSION`` pin one.
 
-Endpoints: ``GET /recommend/{customer_id}?k=10[&include_timings=true]``,
+Endpoints: ``GET /recommend/{customer_id}?k=10[&include_timings=true][&include_metadata=true]``,
 ``GET /customers/sample?limit=12`` and ``GET /health``. ``GET /`` serves the "Next Week's Bag"
 site in ``docs/`` (the same files GitHub Pages hosts), with each of its static files at its
 path below ``docs/``; without ``docs/index.html`` it serves the self-contained demo page.
@@ -44,14 +44,31 @@ SITE_MEDIA_TYPES: dict[str, str] = {
 }
 
 
+class ItemDetail(BaseModel):
+    """Display fields of one article; ``price_display`` is its mean price in the snapshot as a
+    retail price such as ``$29.99``. Fields the bundle does not know are left out."""
+
+    article_id: str
+    prod_name: str | None = None
+    product_type_name: str | None = None
+    colour_group_name: str | None = None
+    graphical_appearance_name: str | None = None
+    department_name: str | None = None
+    index_group_name: str | None = None
+    detail_desc: str | None = None
+    price_display: str | None = None
+
+
 class RecommendationResponse(BaseModel):
-    """``timings_ms`` holds the latency of every request step that ran plus ``total``; it is
-    left out of the response unless requested."""
+    """``timings_ms`` holds the latency of every request step that ran plus ``total``;
+    ``item_details`` holds one entry per article of ``items``, in the same order. Both are left
+    out of the response unless requested."""
 
     customer_id: str
     items: list[str]
     source: Literal["ranked", "popular"]
     timings_ms: dict[str, float] | None = None
+    item_details: list[ItemDetail] | None = None
 
 
 class CustomerSample(BaseModel):
@@ -150,13 +167,21 @@ def create_app(store: ArtifactStore | None = None, site_dir: Path = SITE_DIR) ->
         request: Request,
         k: int = Query(default=10, ge=1, le=MAX_K),
         include_timings: bool = Query(default=False),
+        include_metadata: bool = Query(default=False),
     ) -> RecommendationResponse:
-        result = request.app.state.store.recommend(customer_id, k)
+        store = request.app.state.store
+        result = store.recommend(customer_id, k)
+        item_details = (
+            [ItemDetail(**details) for details in store.item_details(result.items)]
+            if include_metadata
+            else None
+        )
         return RecommendationResponse(
             customer_id=customer_id,
             items=result.items,
             source=result.source,
             timings_ms=result.timings_ms if include_timings else None,
+            item_details=item_details,
         )
 
     # Registered after the API so an API route always wins a path both would match.

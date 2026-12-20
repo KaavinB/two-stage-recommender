@@ -1,10 +1,12 @@
 import csv
+import itertools
 import json
 import re
 import shutil
 import subprocess
 from collections import Counter
 
+import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
@@ -13,17 +15,22 @@ import torch  # noqa: F401
 import xgboost as xgb
 from fastapi.testclient import TestClient
 
+from common.config import DataPaths
+from common.features import RANKER_FEATURE_NAMES
 from evaluation.baselines import load_ground_truth, load_user_histories
 from evaluation.export_game_data import (
     AI_DISCOVERY,
     AI_REPEAT,
     HARD,
     RoundDraft,
+    ScoredPools,
     age_label,
     choose_distractors,
     export_game_data,
     price_display,
     select_rounds,
+    top_contributions,
+    twin_keys,
 )
 from evaluation.export_game_images import (
     HD_SUBDIR,
@@ -79,6 +86,8 @@ CANDIDATE_KEYS = ARTICLE_KEYS | {
     "pop_rank_in_round",
     "sources",
     "signals",
+    "shap_base",
+    "shap",
 }
 SIGNAL_KEYS = {
     "tt_rank",
@@ -199,6 +208,95 @@ def test_every_round_offers_one_purchase_and_three_distinct_distractors(rounds):
 
     assert flags == [[False, False, False, True]] * len(rounds)
     assert distinct == [4] * len(rounds)
+
+
+def look_alikes(cards):
+    """Pairs of cards a player could not tell apart: the same name, or the same style (first
+    seven digits of the article id), in the same colour."""
+
+    def looks(card):
+        colour = card["colour_group_name"].lower()
+        return {
+            ("name", card["prod_name"].lower(), colour),
+            ("style", card["article_id"][:7], colour),
+        }
+
+    return [
+        (a["article_id"], b["article_id"])
+        for a, b in itertools.combinations(cards, 2)
+        if looks(a) & looks(b)
+    ]
+
+
+def name_every_article_after_its_type_in_black(articles_csv):
+    with articles_csv.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        fields, articles = reader.fieldnames, list(reader)
+    with articles_csv.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(
+            {**article, "prod_name": article["product_type_name"], "colour_group_name": "Black"}
+            for article in articles
+        )
+
+
+def test_no_round_shows_cards_that_look_alike_even_when_the_pools_are_full_of_them(
+    game_inputs, tmp_path
+):
+    data_dir = shutil.copytree(game_inputs["data_dir"], tmp_path / "data")
+    name_every_article_after_its_type_in_black(DataPaths(data_dir).raw_articles)
+
+    game = export_game_data(
+        data_dir,
+        game_inputs["feature_dir"],
+        game_inputs["model_dir"],
+        tmp_path / "game_data.json",
+        n_rounds=N_ROUNDS,
+        seed=SEED,
+        results_summary=game_inputs["summary"],
+    )
+
+    assert game["rounds"]
+    assert [look_alikes(r["candidates"]) for r in game["rounds"]] == [[]] * len(game["rounds"])
+
+
+def sorted_by_magnitude(entries):
+    return sorted(entries, key=lambda entry: (-abs(entry["value"]), entry["feature"]))
+
+
+def test_every_card_lists_its_strongest_nonzero_shap_contributions(rounds, game_inputs):
+    booster = xgb.Booster(model_file=str(game_inputs["model_dir"] / RANKER_FILE))
+    cards = [card for r in rounds for card in r["candidates"]]
+    shap = [card["shap"] for card in cards]
+
+    assert len({card["shap_base"] for card in cards}) == 1
+    assert {len(entries) for entries in shap} <= {1, 2, 3, 4}
+    assert {entry["feature"] for entries in shap for entry in entries} <= set(booster.feature_names)
+    assert [entry["value"] for entries in shap for entry in entries if entry["value"] == 0] == []
+    assert shap == [sorted_by_magnitude(entries) for entries in shap]
+
+
+def test_shap_contributions_add_up_to_the_ranker_margin(game_inputs):
+    pools = ScoredPools.score(
+        load_ranker_split(game_inputs["feature_dir"], ["test"]),
+        game_inputs["model_dir"] / RANKER_FILE,
+    )
+    rows = list(range(len(pools.scores)))
+    with xgboost_threads(None) as n_jobs:
+        matrix = xgb.DMatrix(
+            pools.split.X[:, pools.model_columns],
+            missing=np.nan,
+            feature_names=pools.model_feature_names,
+            nthread=n_jobs,
+        )
+        margin = pools.booster.predict(matrix, output_margin=True)
+
+    contributions = pools.contributions(rows)
+
+    assert contributions.shape == (len(rows), len(pools.model_feature_names) + 1)
+    assert contributions.sum(axis=1) == pytest.approx(margin, abs=1e-5)
+    assert pools.scores == pytest.approx(margin, abs=1e-5)
 
 
 def week_purchases_by_shown_history(data_paths):
@@ -325,7 +423,7 @@ def test_same_seed_exports_the_same_file(game_inputs, game_file, tmp_path):
 
 
 def draft(customer, curation):
-    return RoundDraft(customer, customer, (), curation)
+    return RoundDraft(customer, customer, (), curation, curation)
 
 
 def test_rounds_are_stratified_by_outcome_when_every_kind_is_plentiful():
@@ -353,6 +451,20 @@ def test_too_few_drafts_are_all_kept():
     assert select_rounds(drafts, 8) == drafts
 
 
+def test_rounds_are_stratified_on_the_outcome_before_look_alikes_are_set_aside():
+    drafts = [
+        draft(0, AI_DISCOVERY),
+        draft(1, AI_DISCOVERY),
+        draft(2, AI_DISCOVERY),
+        RoundDraft(3, 3, (), curation=AI_DISCOVERY, stratum=HARD),
+        draft(4, AI_REPEAT),
+    ]
+
+    chosen = select_rounds(drafts, 4)
+
+    assert [d.customer_idx for d in chosen] == [0, 1, 3, 4]
+
+
 @pytest.mark.parametrize(
     ("sources", "expected"),
     [
@@ -366,6 +478,62 @@ def test_distractors_prefer_retrieval_then_popular_then_best_ranked(sources, exp
     chosen = choose_distractors(sorted(sources), lambda row, source: source in sources[row])
 
     assert chosen == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "look_alike"),
+    [
+        (
+            ("0751471038", "Pluto RW slacks (1)", "Black"),
+            ("0751471043", "Pluto RW slacks (1)", "Black"),
+            True,
+        ),
+        (("0111111001", "Basic tee", "White"), ("0222222001", "BASIC TEE", "white"), True),
+        (
+            ("0685816004", "RONNY R-NECK", "Black"),
+            ("0685816002", "RONNY REG RN T-SHIRT", "Black"),
+            True,
+        ),
+        (("0863646001", "Matey", "Black"), ("0863646003", "Matey", "Beige"), False),
+        (("0111111001", "Basic tee", ""), ("0111111002", "Basic tee", ""), False),
+    ],
+    ids=["same-name-and-style", "same-name-any-case", "same-style", "other-colour", "no-colour"],
+)
+def test_look_alikes_share_a_name_or_a_style_in_the_same_colour(first, second, look_alike):
+    def keys(article_id, name, colour):
+        return twin_keys(article_id, {"prod_name": name, "colour_group_name": colour})
+
+    assert bool(keys(*first) & keys(*second)) == look_alike
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        ({10: {"pluto"}, 11: {"pluto"}, 12: {"ronny"}, 13: {"matey"}}, [10, 12, 13]),
+        ({10: {"bought"}, 11: {"ronny"}, 12: {"matey"}, 13: {"greta"}}, [11, 12, 13]),
+        ({10: {"pluto"}, 11: {"pluto"}, 12: {"ronny"}}, [10, 12, 11]),
+    ],
+    ids=["twin-of-a-distractor", "twin-of-the-purchase", "short-pool-keeps-a-twin"],
+)
+def test_distractors_pass_over_look_alikes_unless_the_pool_runs_short(keys, expected):
+    chosen = choose_distractors(
+        sorted(keys), lambda row, source: False, keys.__getitem__, {"bought"}
+    )
+
+    assert chosen == expected
+
+
+def test_top_contributions_keep_the_four_largest_nonzero_by_magnitude_then_name():
+    names = ["a", "b", "c", "d", "e", "f", "g"]
+
+    top = top_contributions([0.5, -0.5, 0.00004, 0.0, -2.0, 0.25, 0.1], names)
+
+    assert top == [
+        {"feature": "e", "value": -2.0},
+        {"feature": "a", "value": 0.5},
+        {"feature": "b", "value": -0.5},
+        {"feature": "f", "value": 0.25},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -479,6 +647,32 @@ def test_new_players_open_on_a_shopper_whose_history_gives_the_answer_away(publi
     assert opener["shopper"]["label"] == "Shopper #127"
     assert bought["xgb_rank_in_round"] == 1
     assert len(same_type) >= 2
+
+
+def test_no_published_round_shows_two_look_alike_cards(published_rounds):
+    assert [look_alikes(r["candidates"]) for r in published_rounds] == [[]] * len(published_rounds)
+
+
+def test_every_published_card_lists_its_strongest_nonzero_shap_contributions(published_rounds):
+    cards = [card for r in published_rounds for card in r["candidates"]]
+    shap = [card["shap"] for card in cards]
+
+    assert len({card["shap_base"] for card in cards}) == 1
+    assert {len(entries) for entries in shap} <= {1, 2, 3, 4}
+    assert {entry["feature"] for entries in shap for entry in entries} <= set(RANKER_FEATURE_NAMES)
+    assert [entry["value"] for entries in shap for entry in entries if entry["value"] == 0] == []
+    assert shap == [sorted_by_magnitude(entries) for entries in shap]
+
+
+def test_every_published_article_has_a_standard_and_an_hd_photo(published_rounds):
+    exported = {
+        item["article_id"] for r in published_rounds for item in [*r["history"], *r["candidates"]]
+    }
+    standard = json.loads((SITE_DIR / "images" / MANIFEST_FILE).read_text("utf-8"))
+    hd = json.loads((SITE_DIR / "images" / HD_SUBDIR / MANIFEST_FILE).read_text("utf-8"))
+
+    assert exported - set(standard) == set()
+    assert exported - set(hd) == set()
 
 
 NODE = shutil.which("node")

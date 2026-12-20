@@ -27,6 +27,7 @@ from common.features import (
     build_feature_matrix,
 )
 from common.tracking import mlflow_run
+from evaluation import export_game_data as game
 from evaluation.baselines import load_popular_items, load_user_histories, top_up
 from evaluation.charts import generate_charts
 from evaluation.charts import main as charts_main
@@ -50,14 +51,17 @@ from retrieval.dataset import load_metadata, load_user_ages
 from retrieval.export import load_faiss_index, retrieve_two_tower_scores
 from retrieval.model import UserTower, load_user_tower_artifact
 from retrieval.train import TrainConfig, register_retrieval_model, train_retrieval
-from serving.app import create_app, load_store_from_env
+from serving.app import ItemDetail, create_app, load_store_from_env
 from serving.artifacts import (
+    ARTICLE_FIELDS,
     FEATURE_STORE_FILE,
+    ITEM_METADATA_FILE,
     REQUEST_STEPS,
     TEST_CUSTOMER_IDS_FILE,
     ArtifactStore,
     KeyedRows,
     export_serving_bundle,
+    price_display,
 )
 from serving.benchmark import main as benchmark_main
 
@@ -260,6 +264,29 @@ def cold_start_customer_id(offline, customer_ids):
 @pytest.fixture(scope="module")
 def popular_article_ids(offline, article_ids):
     return [article_ids[item] for item in offline["popular"]]
+
+
+@pytest.fixture(scope="module")
+def game_item_details(serving_data, article_ids):
+    """``article_id`` -> the article's fields and serving-snapshot price as the game exporter
+    shows them, with empty fields left out."""
+    articles = game.load_articles(serving_data.raw_articles)
+    mean_prices = {
+        row["item_idx"]: row["item_mean_price"]
+        for row in read_rows(serving_data.snapshot(SERVING_SNAPSHOT).item_stats)
+    }
+    shown = {
+        article_id: {
+            "article_id": article_id,
+            **articles[article_id],
+            "price_display": game.price_display(mean_prices.get(item)),
+        }
+        for item, article_id in article_ids.items()
+    }
+    return {
+        article_id: {name: value for name, value in fields.items() if value}
+        for article_id, fields in shown.items()
+    }
 
 
 def test_health_reports_ok(client):
@@ -518,6 +545,7 @@ def test_bundle_metadata_describes_snapshot_and_models(bundle_dir, serving_data,
     }
     assert metadata["n_copurchase_edges"] == len(copurchase) > 0
     assert metadata["n_copurchase_seed_items"] == len({row["seed_item_idx"] for row in copurchase})
+    assert metadata["n_named_items"] == data_metadata["n_items"]
 
 
 def test_export_requires_the_serving_affinity_tables(
@@ -542,6 +570,30 @@ def test_export_requires_the_serving_copurchase_table(
     with pytest.raises(FileNotFoundError, match="--only-copurchase"):
         export_serving_bundle(data_dir, tmp_path / "bundle", retrieval_dir, ranking_dir)
     assert not (tmp_path / "bundle").exists()
+
+
+def test_export_without_raw_articles_keeps_item_ids_and_prices(
+    serving_data, retrieval_dir, ranking_dir, store, warm_customer_ids, tmp_path
+):
+    data_dir = tmp_path / "data"
+    shutil.copytree(serving_data.data_dir, data_dir)
+    DataPaths(data_dir).raw_articles.unlink()
+
+    metadata = export_serving_bundle(data_dir, tmp_path / "bundle", retrieval_dir, ranking_dir)
+
+    items = store.recommend(warm_customer_ids[0], 10).items
+    details = ArtifactStore.load(tmp_path / "bundle").item_details(items)
+    assert metadata["n_named_items"] == 0
+    assert details == [named | dict.fromkeys(ARTICLE_FIELDS) for named in store.item_details(items)]
+    assert all(detail["price_display"] for detail in details)
+
+
+@pytest.mark.parametrize(
+    ("mean_price", "expected"),
+    [(0.0508305, "$29.99"), (0.0169322, "$9.99"), (None, None), (float("nan"), None)],
+)
+def test_price_display_scales_kaggle_prices_back_to_retail_prices(mean_price, expected):
+    assert price_display(mean_price) == expected
 
 
 def test_home_page_is_html_wired_to_the_api_that_loads_only_its_own_files(client):
@@ -604,6 +656,54 @@ def test_popular_request_timings_cover_only_the_history_lookup(client):
     assert list(body["timings_ms"]) == ["lookup_history", "total"]
 
 
+@pytest.mark.parametrize(
+    "metadata_param", [{}, {"include_metadata": "false"}], ids=["default", "false"]
+)
+def test_recommendations_leave_out_item_details_unless_requested(
+    client, warm_customer_ids, metadata_param
+):
+    url = f"/recommend/{warm_customer_ids[0]}"
+
+    plain = client.get(url, params={"k": 5, **metadata_param}).json()
+    detailed = client.get(url, params={"k": 5, "include_metadata": "true"}).json()
+
+    assert "item_details" not in plain
+    assert plain["items"] == detailed["items"]
+
+
+@pytest.mark.parametrize("source", ["ranked", "popular"])
+def test_item_details_describe_every_recommended_article_in_order(
+    client, warm_customer_ids, cold_start_customer_id, game_item_details, source
+):
+    customer_id = {"ranked": warm_customer_ids[0], "popular": cold_start_customer_id}[source]
+
+    body = client.get(
+        f"/recommend/{customer_id}", params={"k": 12, "include_metadata": "true"}
+    ).json()
+
+    details = body["item_details"]
+    assert body["source"] == source
+    assert len(body["items"]) == 12
+    assert details == [game_item_details[article_id] for article_id in body["items"]]
+    assert {field for detail in details for field in detail} == set(ItemDetail.model_fields)
+
+
+def test_bundle_without_item_metadata_serves_bare_article_ids_as_details(
+    bundle_dir, store, warm_customer_ids, tmp_path
+):
+    old_bundle = tmp_path / "bundle"
+    shutil.copytree(bundle_dir, old_bundle)
+    (old_bundle / ITEM_METADATA_FILE).unlink()
+
+    with TestClient(create_app(ArtifactStore.load(old_bundle))) as old_client:
+        body = old_client.get(
+            f"/recommend/{warm_customer_ids[0]}", params={"include_metadata": "true"}
+        ).json()
+
+    assert body["items"] == store.recommend(warm_customer_ids[0], 10).items
+    assert body["item_details"] == [{"article_id": article_id} for article_id in body["items"]]
+
+
 def test_app_loads_the_bundle_named_by_the_environment(
     bundle_dir, store, warm_customer_ids, monkeypatch
 ):
@@ -633,11 +733,13 @@ def test_partial_registry_configuration_is_an_error(bundle_dir, environ):
 @pytest.fixture(scope="module")
 def registry(retrieval_dir, ranking_dir, offline, bundle_dir, tmp_path_factory):
     """Both fixture models registered in a throwaway MLflow DB, and a bundle directory holding
-    only the feature store, so a store built from it can only get its models from MLflow."""
+    only the feature store and item metadata, so a store built from it can only get its models
+    from MLflow."""
     root = tmp_path_factory.mktemp("registry")
     features_only = root / "features_only"
     features_only.mkdir()
-    shutil.copy(bundle_dir / FEATURE_STORE_FILE, features_only / FEATURE_STORE_FILE)
+    for name in (FEATURE_STORE_FILE, ITEM_METADATA_FILE):
+        shutil.copy(bundle_dir / name, features_only / name)
     with mlflow_sandbox(root) as tracking_uri:
         with mlflow_run(tracking_uri, "serving", "register-serving-models"):
             register_retrieval_model(retrieval_dir, RETRIEVER_NAME, TWO_TOWER_K)
@@ -657,6 +759,18 @@ def test_registry_models_recommend_like_the_bundle(registry, store, warm_custome
     assert [registry_store.recommend(cid, 10).items for cid in warm_customer_ids] == [
         store.recommend(cid, 10).items for cid in warm_customer_ids
     ]
+
+
+def test_registry_store_serves_the_bundle_item_metadata(registry, store, warm_customer_ids):
+    items = store.recommend(warm_customer_ids[0], 10).items
+
+    registry_store = ArtifactStore.from_mlflow(
+        registry["features_only"], registry["tracking_uri"], RETRIEVER_NAME, RANKER_NAME
+    )
+
+    details = registry_store.item_details(items)
+    assert details == store.item_details(items)
+    assert all(detail["prod_name"] for detail in details)
 
 
 def test_app_serves_registry_models_named_by_the_environment(

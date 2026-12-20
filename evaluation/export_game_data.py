@@ -2,15 +2,20 @@
 
 A round shows one anonymized shopper who bought during the test week, their newest distinct
 purchases before it, and four candidates from their blended candidate pool: one they bought
-during the test week and three they did not. Every candidate carries the frozen ranker's real
-score, its rank among all of the shopper's candidates and among the four, its 7-day popularity
-rank and the signals the ranker saw, so the site can reveal what the two-stage model and the
-popularity baseline would have picked.
+during the test week and three they did not, no two of which look like the same garment (the
+same name, or the same style, in the same colour). Every candidate carries the frozen ranker's
+real score, its rank among all of the shopper's candidates and among the four, its 7-day
+popularity rank, the signals the ranker saw and the exact TreeSHAP contributions of the
+features that moved its score most, so the site can reveal what the two-stage model and the
+popularity baseline would have picked, and why.
 
 Rounds are stratified over real outcomes (``CURATION_SHARES``): the ranker puts the purchase
 first and the shopper never bought it before, the ranker puts a repeat purchase first, or the
 ranker ranks the purchase second to fourth. Shoppers are drawn in a seeded order; a shortfall
 of one kind is filled with rounds of the others, so small datasets still export what they have.
+The outcome a shopper is stratified on is taken before look-alike distractors are set aside, so
+the deck's shoppers and round numbers stay put; a round's ``curation`` is the outcome among the
+four cards it shows.
 
 Usage: ``python -m evaluation.export_game_data --data-dir data
 --feature-dir data/ranker_features_v2 --model-dir artifacts/ranking_v2_final
@@ -24,13 +29,15 @@ import csv
 import json
 import math
 import random
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pyarrow.parquet as pq
+import xgboost as xgb
 
 from common.config import AGE_BUCKET_EDGES, TEST_WINDOW, DataPaths
 from common.mapping import PADDING_ITEM_IDX
@@ -56,6 +63,11 @@ DEFAULT_SEED = 42
 # The Kaggle dataset divides every price by 590; multiplying back recovers the retail price
 # points (0.0508305 * 590 = 29.99). The currency is not published.
 PRICE_SCALE = 590
+# The first seven digits of an article id are its zero-padded product code: one style, of
+# which the last three digits pick a variant.
+STYLE_CODE_DIGITS = 7
+SHAP_FEATURES_SHOWN = 4
+SHAP_DIGITS = 4
 ARTICLE_FIELDS: tuple[str, ...] = (
     "prod_name",
     "product_type_name",
@@ -113,6 +125,33 @@ def curation_targets(n_rounds: int) -> dict[str, int]:
     return targets
 
 
+def twin_keys(article_id: str, article: Mapping[str, str]) -> frozenset[tuple[str, str, str]]:
+    """Keys two articles share when a player could not tell their cards apart: the same name in
+    the same colour, or the same style (``STYLE_CODE_DIGITS``) in the same colour, ignoring
+    case. Empty when the article has no name or colour to compare."""
+    name = article.get("prod_name", "").strip().lower()
+    colour = article.get("colour_group_name", "").strip().lower()
+    if not name or not colour:
+        return frozenset()
+    return frozenset({("name", name, colour), ("style", article_id[:STYLE_CODE_DIGITS], colour)})
+
+
+def top_contributions(
+    contributions: Sequence[float], feature_names: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The ``SHAP_FEATURES_SHOWN`` features whose contribution, rounded to ``SHAP_DIGITS``, is
+    largest in magnitude and not zero; ties go to the feature name."""
+    rounded = [
+        (name, round(float(value), SHAP_DIGITS))
+        for name, value in zip(feature_names, contributions, strict=True)
+    ]
+    ordered = sorted(
+        ((name, value) for name, value in rounded if value != 0),
+        key=lambda item: (-abs(item[1]), item[0]),
+    )
+    return [{"feature": name, "value": value} for name, value in ordered[:SHAP_FEATURES_SHOWN]]
+
+
 def load_articles(path: Path) -> dict[str, dict[str, str]]:
     """``article_id -> {field: value}`` of ``ARTICLE_FIELDS``, read as text so article ids
     keep their leading zeros."""
@@ -145,11 +184,14 @@ class ScoredPools:
     scores: np.ndarray
     ranks: np.ndarray
     bounds: dict[int, tuple[int, int]]
+    booster: xgb.Booster
+    model_columns: list[int]
 
     @classmethod
     def score(cls, split: RankerSplit, model_path: Path) -> ScoredPools:
         booster = load_booster(model_path)
-        X = split.X[:, model_feature_indices(booster, split.feature_names)]
+        model_columns = model_feature_indices(booster, split.feature_names)
+        X = split.X[:, model_columns]
         with xgboost_threads(None):
             scores = np.asarray(booster_scores(booster, X), dtype=np.float64)
         # ``load_ranker_split`` sorts rows by customer, so each pool is one contiguous slice,
@@ -164,55 +206,117 @@ class ScoredPools:
             int(split.customer_idx[start]): (int(start), int(start + size))
             for start, size in zip(starts, sizes, strict=True)
         }
-        return cls(split=split, scores=scores, ranks=ranks, bounds=bounds)
+        return cls(
+            split=split,
+            scores=scores,
+            ranks=ranks,
+            bounds=bounds,
+            booster=booster,
+            model_columns=model_columns,
+        )
+
+    @property
+    def model_feature_names(self) -> list[str]:
+        return [self.split.feature_names[column] for column in self.model_columns]
 
     def signal(self, name: str, row: int) -> float:
         return float(self.split.X[row, self.split.feature_names.index(name)])
 
+    def contributions(self, rows: Sequence[int]) -> np.ndarray:
+        """Exact TreeSHAP contributions of ``rows``: one column per ``model_feature_names``
+        entry, then the bias, from the same trees as ``scores``, so each row sums to its
+        score."""
+        indices = np.asarray(rows, dtype=np.int64)
+        X = self.split.X[indices][:, self.model_columns]
+        try:
+            iteration_range = (0, self.booster.best_iteration + 1)
+        except AttributeError:
+            iteration_range = (0, 0)
+        with xgboost_threads(None) as n_jobs:
+            matrix = xgb.DMatrix(
+                np.ascontiguousarray(X, dtype=np.float32),
+                missing=np.nan,
+                feature_names=self.model_feature_names,
+                nthread=n_jobs,
+            )
+            contributions = self.booster.predict(
+                matrix, pred_contribs=True, iteration_range=iteration_range
+            ).astype(np.float64)
+        if not np.allclose(contributions.sum(axis=1), self.scores[indices], rtol=0, atol=1e-3):
+            raise RuntimeError("TreeSHAP contributions do not add up to the ranker's scores")
+        return contributions
+
 
 @dataclass(frozen=True)
 class RoundDraft:
+    """One shopper's round. ``curation`` is the ranker's outcome among the four cards shown;
+    ``stratum``, the outcome ``select_rounds`` stratifies on, is the same outcome against the
+    best distractors before look-alikes are set aside, so which shoppers make the deck, and
+    their round numbers, do not depend on how look-alikes are handled."""
+
     customer_idx: int
     purchased_row: int
     distractor_rows: tuple[int, ...]
     curation: str
+    stratum: str
+
+
+def _no_twin_keys(row: int) -> frozenset[Hashable]:
+    return frozenset()
 
 
 def choose_distractors(
-    negative_rows: Sequence[int], has_source: Callable[[int, str], bool]
+    negative_rows: Sequence[int],
+    has_source: Callable[[int, str], bool],
+    keys_of: Callable[[int], AbstractSet[Hashable]] = _no_twin_keys,
+    taken_keys: AbstractSet[Hashable] = frozenset(),
 ) -> list[int]:
     """Up to ``N_DISTRACTORS`` of ``negative_rows`` (best ranker rank first): the best
     two-tower or co-purchase candidate, the best popular candidate and the best remaining one,
-    topped up by rank when a source has no candidate."""
+    topped up by rank when a source has no candidate.
+
+    A row sharing one of its ``keys_of`` keys (see ``twin_keys``) with ``taken_keys`` (the
+    purchase's) or with a row already chosen is passed over, so no two cards of a round look
+    alike; only a pool with too few such distinct rows is topped up with look-alikes."""
     preferences: tuple[Callable[[int], bool], ...] = (
         lambda row: has_source(row, "two_tower") or has_source(row, "copurchase"),
         lambda row: has_source(row, "popular"),
         lambda row: True,
     )
     chosen: list[int] = []
+    seen_keys = set(taken_keys)
+
+    def is_distinct(row: int) -> bool:
+        return row not in chosen and seen_keys.isdisjoint(keys_of(row))
+
+    def choose(row: int) -> None:
+        chosen.append(row)
+        seen_keys.update(keys_of(row))
+
     for wanted in preferences:
-        pick = next((row for row in negative_rows if row not in chosen and wanted(row)), None)
+        pick = next((row for row in negative_rows if is_distinct(row) and wanted(row)), None)
         if pick is not None:
-            chosen.append(pick)
-    for row in negative_rows:
-        if len(chosen) == N_DISTRACTORS:
-            break
-        if row not in chosen:
-            chosen.append(row)
+            choose(pick)
+    for accept in (is_distinct, lambda row: row not in chosen):
+        for row in negative_rows:
+            if len(chosen) == N_DISTRACTORS:
+                break
+            if accept(row):
+                choose(row)
     return chosen[:N_DISTRACTORS]
 
 
 def select_rounds(drafts: Iterable[RoundDraft], n_rounds: int) -> list[RoundDraft]:
-    """The first drafts that fill ``curation_targets(n_rounds)``, in draft order; a shortfall
-    is filled with the earliest drafts that were passed over."""
+    """The first drafts whose ``stratum`` fills ``curation_targets(n_rounds)``, in draft
+    order; a shortfall is filled with the earliest drafts that were passed over."""
     remaining = curation_targets(n_rounds)
     chosen: list[RoundDraft] = []
     passed_over: list[RoundDraft] = []
     for draft in drafts:
         if len(chosen) == n_rounds:
             break
-        if remaining.get(draft.curation, 0) > 0:
-            remaining[draft.curation] -= 1
+        if remaining.get(draft.stratum, 0) > 0:
+            remaining[draft.stratum] -= 1
             chosen.append(draft)
         else:
             passed_over.append(draft)
@@ -274,9 +378,14 @@ class GameExporter:
     def has_source(self, row: int, source: str) -> bool:
         return self.pools.signal(SOURCE_FLAGS[source], row) > 0
 
+    def twin_keys(self, row: int) -> frozenset[tuple[str, str, str]]:
+        article_id = self.article_ids[int(self.pools.split.item_idx[row])]
+        return twin_keys(article_id, self.articles[article_id])
+
     def draft_round(self, customer_idx: int) -> RoundDraft | None:
-        """The shopper's best-ranked named purchase and three named distractors, or ``None``
-        without a named purchase in the pool or three named non-purchased candidates."""
+        """The shopper's best-ranked named purchase and three named distractors that look
+        unlike it and each other, or ``None`` without a named purchase in the pool or three
+        named non-purchased candidates."""
         start, end = self.pools.bounds[customer_idx]
         rows = sorted(range(start, end), key=lambda row: self.pools.ranks[row])
         split = self.pools.split
@@ -285,15 +394,28 @@ class GameExporter:
         negatives = [row for row in named if split.y[row] == 0]
         if not purchased or len(negatives) < N_DISTRACTORS:
             return None
-        distractors = choose_distractors(negatives, self.has_source)
         purchased_row = purchased[0]
-        if any(self.pools.ranks[row] < self.pools.ranks[purchased_row] for row in distractors):
-            curation = HARD
-        elif self.pools.signal("ci_buy_cnt", purchased_row) > 0:
-            curation = AI_REPEAT
-        else:
-            curation = AI_DISCOVERY
-        return RoundDraft(customer_idx, purchased_row, tuple(distractors), curation)
+        distractors = choose_distractors(
+            negatives, self.has_source, self.twin_keys, self.twin_keys(purchased_row)
+        )
+        return RoundDraft(
+            customer_idx,
+            purchased_row,
+            tuple(distractors),
+            curation=self.outcome(purchased_row, distractors),
+            stratum=self.outcome(purchased_row, choose_distractors(negatives, self.has_source)),
+        )
+
+    def outcome(self, purchased_row: int, distractor_rows: Sequence[int]) -> str:
+        """``HARD`` when the ranker ranks a distractor above the purchase, otherwise
+        ``AI_REPEAT`` or ``AI_DISCOVERY`` as the shopper had bought the purchase before or
+        not."""
+        ranks = self.pools.ranks
+        if any(ranks[row] < ranks[purchased_row] for row in distractor_rows):
+            return HARD
+        if self.pools.signal("ci_buy_cnt", purchased_row) > 0:
+            return AI_REPEAT
+        return AI_DISCOVERY
 
     def drafts(self) -> Iterator[RoundDraft]:
         """Drafts of the eligible shoppers in a seeded order."""
@@ -331,9 +453,17 @@ class GameExporter:
                 self.snapshot.item_stats, "item_idx", shown_items, ["item_mean_price"]
             ).items()
         }
+        candidate_rows = sorted(
+            {row for draft in drafts for row in (draft.purchased_row, *draft.distractor_rows)}
+        )
+        contributions = dict(
+            zip(candidate_rows, self.pools.contributions(candidate_rows), strict=True)
+        )
 
         rounds = [
-            self._round_json(round_id, draft, stats.get(draft.customer_idx, {}), ages, prices)
+            self._round_json(
+                round_id, draft, stats.get(draft.customer_idx, {}), ages, prices, contributions
+            )
             for round_id, draft in enumerate(drafts, start=1)
         ]
         purchased = [
@@ -371,7 +501,11 @@ class GameExporter:
         }
 
     def _candidate_json(
-        self, row: int, prices: Mapping[int, float | None], is_purchased: bool
+        self,
+        row: int,
+        prices: Mapping[int, float | None],
+        contributions: Mapping[int, np.ndarray],
+        is_purchased: bool,
     ) -> dict[str, Any]:
         pools = self.pools
         item_idx = int(pools.split.item_idx[row])
@@ -384,6 +518,7 @@ class GameExporter:
             "item_trend_7d_28d": _rounded(pools.signal("item_trend_7d_28d", row), 2),
         }
         signals |= {name: int(pools.signal(name, row)) for name in COUNT_SIGNALS}
+        *feature_contributions, bias = contributions[row]
         return {
             **self._article_json(item_idx, prices),
             "is_purchased": is_purchased,
@@ -392,6 +527,8 @@ class GameExporter:
             "pop_rank_overall": self.pop_ranks.get(item_idx),
             "sources": sources,
             "signals": {name: signals[name] for name in sorted(signals)},
+            "shap_base": round(float(bias), SHAP_DIGITS),
+            "shap": top_contributions(feature_contributions, pools.model_feature_names),
         }
 
     def _round_json(
@@ -401,10 +538,11 @@ class GameExporter:
         stats: Mapping[str, Any],
         ages: Mapping[int, Mapping[str, int]],
         prices: Mapping[int, float | None],
+        contributions: Mapping[int, np.ndarray],
     ) -> dict[str, Any]:
         customer = draft.customer_idx
-        cards = [self._candidate_json(draft.purchased_row, prices, True)] + [
-            self._candidate_json(row, prices, False) for row in draft.distractor_rows
+        cards = [self._candidate_json(draft.purchased_row, prices, contributions, True)] + [
+            self._candidate_json(row, prices, contributions, False) for row in draft.distractor_rows
         ]
         by_ranker = sorted(cards, key=lambda card: card["xgb_rank_overall"])
         by_popularity = sorted(
