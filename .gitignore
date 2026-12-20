@@ -23,6 +23,9 @@ spark-warehouse/
 metastore_db/
 derby.log
 
+# Node (tests/browser)
+node_modules/
+
 # OS / Editor
 .DS_Store
 .vscode/

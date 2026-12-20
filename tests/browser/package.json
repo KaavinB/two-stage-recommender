@@ -1,0 +1,13 @@
+{
+  "name": "next-weeks-bag-browser-tests",
+  "private": true,
+  "type": "module",
+  "description": "Cross-browser smoke tests of the docs/ site in Chromium, Firefox and WebKit.",
+  "scripts": {
+    "test": "node smoke.mjs",
+    "test:all": "node smoke.mjs --browser all"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.2"
+  }
+}

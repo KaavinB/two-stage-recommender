@@ -570,6 +570,10 @@ async function copyResult(button) {
   const field = byId("copy-text");
   field.value = text;
   field.rows = text.split("\n").length;
+  // Rows hold only lines that do not wrap, so without field-sizing the height is set to fit.
+  if (!CSS.supports("field-sizing", "content")) {
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+  }
   field.focus();
   field.setSelectionRange(0, text.length);
 }

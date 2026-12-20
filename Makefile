@@ -23,7 +23,7 @@ GAME_FEATURE_DIR ?= $(DATA_DIR)/ranker_features_v2
 GAME_MODEL_DIR ?= artifacts/ranking_v2_final
 GAME_ROUNDS ?= 50
 
-.PHONY: lint test prepare prepare-sample examples features baselines train-retrieval \
+.PHONY: lint test test-browser prepare prepare-sample examples features baselines train-retrieval \
 	sweep-retrieval export-retrieval candidates ranker-features train-ranker eval-test \
 	bundle-serving serve benchmark load-test charts export-game export-game-images docker-build docker-run
 
@@ -33,6 +33,11 @@ lint:
 
 test:
 	$(PYTHON) -m pytest -v
+
+# The docs/ site in Chromium, Firefox and WebKit. Once first: npm ci --prefix tests/browser
+# and npx --prefix tests/browser playwright install chromium firefox webkit
+test-browser:
+	npm --prefix tests/browser run test:all
 
 # Raw CSVs in $(DATA_DIR)/raw -> items, users and interactions Parquet tables.
 prepare:
