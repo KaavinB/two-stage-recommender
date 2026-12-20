@@ -662,13 +662,19 @@ async function seeWhy(t, run) {
     await page.setViewportSize(viewport);
     await settled(page);
     const overflow = await page.evaluate(() => {
-      const width = document.documentElement.clientWidth;
+      const width = Math.min(document.documentElement.clientWidth, document.body.clientWidth);
       const spills = (element) => {
         const box = element.getBoundingClientRect();
         return element.scrollWidth > element.clientWidth || box.left < 0 || box.right > width;
       };
+      // Classic scrollbars under html { scrollbar-gutter: stable } can leave documentElement
+      // scrollWidth narrower than clientWidth on Linux Chromium; probe real horizontal scroll too.
+      const x0 = window.scrollX;
+      window.scrollTo(1, window.scrollY);
+      const scrolledX = window.scrollX;
+      window.scrollTo(x0, window.scrollY);
       return {
-        page: document.documentElement.scrollWidth - width,
+        page: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth, scrolledX),
         rows: Array.from(document.querySelectorAll("#stage .drivers li, #stage .driver-name, #stage .driver-value")).filter(spills).length,
       };
     });
