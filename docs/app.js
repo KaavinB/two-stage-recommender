@@ -14,32 +14,44 @@
   const SLOW_DATA_MS = 1200;
   const HD_TIMEOUT_MS = 1800;
   const PROGRESS_KEY = "nwb-progress-v1";
-  const ONBOARD_KEY = "nwb-onboarded-v2";
+  const ONBOARD_KEY = "nwb-onboarded-v3";
   const API_TIMEOUT_MS = 2500;
   const SORT_MS = 360;
-  const BEAT_MS = 320;
+  // The gaps before the AI's tag and before Bought. In a round the second is longer, because the
+  // eye has to reach the AI's card first. The demo is slower, because its colours are new.
+  const ROUND_GAPS_MS = [260, 300];
+  const DEMO_GAPS_MS = [360, 360];
+  const SNAP_MS = 160;
+  const SNAP_EASING = "cubic-bezier(0.2, 0, 0, 1)";
+  const SCORE_MS = 600;
+  const DRAWER_MS = 280;
+  const LANDING_GRACE_MS = 200;
   const AUTO_SORT_DELAY_MS = 650;
   const TAG_CLEARANCE = 8;
+  const TAG_ROOM = 60;
 
   const OPENING_ROUND_ID = 27;
-  const FIRST_CUE = "Snoop through a real shopper's buys, then outguess the AI.";
 
   // An invented shopper built from real photographs. None of these pieces is ever one of the four
-  // in a real round, so the warm-up gives nothing away.
-  const WARMUP = {
-    notice: "One practice shopper, then eight real ones",
+  // in a real round, so the demo gives nothing away.
+  const DEMO = {
     history: [
       { id: "0615307003", title: "Tartan shirt", note: "Men's" },
       { id: "0826776001", title: "Tartan trousers", note: "Women's" },
       { id: "0663851001", title: "Tartan shirt", note: "Children's" },
     ],
     pieces: [
-      { id: "0667411001", title: "Sausage socks", isAiPick: true, verdict: "Sausage socks? The AI thought so too. It was tartan." },
-      { id: "0623275006", title: "Tartan shirt dress", isBought: true, verdict: "You got it. The AI said sausage socks." },
-      { id: "0681264008", title: "Bee socks", verdict: "Bees? Bold. The AI said sausages. It was tartan." },
+      { id: "0667411001", title: "Sausage socks", isAiPick: true, verdict: "Same pick as the AI. They bought the tartan dress." },
+      { id: "0623275006", title: "Tartan shirt dress", isBought: true, verdict: "You got it. The AI picked sausage socks." },
+      { id: "0681264008", title: "Bee socks", verdict: "Missed. They bought the tartan dress." },
+    ],
+    key: [
+      { tag: "you", meaning: "Your guess" },
+      { tag: "ai", meaning: "AI guess" },
+      { tag: "bought", meaning: "Actual purchase" },
     ],
   };
-  const WARMUP_IDS = [...WARMUP.history, ...WARMUP.pieces].map(({ id }) => id);
+  const DEMO_IDS = [...DEMO.history, ...DEMO.pieces].map(({ id }) => id);
 
   const TAGS = {
     bought: '<span class="label label-bought">Bought</span>',
@@ -107,6 +119,9 @@
   const KEEPS_CAPITAL = /^(?:[A-Z]-|Brazilian\b|Oxford\b)/;
   const MAX_TITLE = 52;
 
+  // Controls that do something of their own on Enter, so it must not also move the round on.
+  const OWN_ENTER = '[data-action], [data-open], [role="tab"], .past, a, summary';
+
   const number = new Intl.NumberFormat("en-US");
   const listNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -126,7 +141,10 @@
     sourcesOn: new Set(),
     sortBy: "dealt",
     autoSortTimer: 0,
-    warmup: null,
+    reveal: null,
+    landedAt: -Infinity,
+    demoDue: false,
+    demoChoice: null,
     firstShopper: false,
     nudgeWhy: false,
     detail: null,
@@ -143,7 +161,6 @@
     play: byId("view-play"),
     rail: byId("rail"),
     stage: byId("stage"),
-    notice: byId("notice"),
     bagButton: byId("bag-button"),
     bagCount: byId("bag-count"),
     detail: byId("detail-drawer"),
@@ -151,8 +168,13 @@
     help: byId("help-drawer"),
     helpStart: byId("help-start"),
     helpReplay: byId("help-replay"),
+    demo: byId("demo-dialog"),
+    demoWall: byId("demo-wall"),
+    demoKey: byId("demo-key"),
+    demoVerdict: byId("demo-verdict"),
+    demoSkip: byId("demo-skip"),
+    demoStart: byId("demo-start"),
   };
-  const standardNotice = dom.notice.textContent;
 
   function esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
@@ -363,18 +385,19 @@
   }
 
   // New players open on a shopper with a clear clue. The few shoppers who own a piece from the
-  // warm-up come last, so the tartan is not back on screen straight away.
+  // demo come last, so the tartan is not back on screen straight away.
   function openingOrder() {
     const group = (i) => {
       const round = state.rounds[i];
       if (round.round_id === OPENING_ROUND_ID) return 0;
-      return round.history.some((article) => WARMUP_IDS.includes(article.article_id)) ? 2 : 1;
+      return round.history.some((article) => DEMO_IDS.includes(article.article_id)) ? 2 : 1;
     };
     return shuffle(range(state.rounds.length)).sort((a, b) => group(a) - group(b));
   }
 
   // Deals walk through a shuffled order of every round, so a player meets each shopper once
-  // before any comes back.
+  // before any comes back. A first visit is saved once the demo is behind it, so reloading halfway
+  // through the demo does not use up the opening shoppers.
   function drawDeal() {
     const total = state.rounds.length;
     const size = Math.min(DEAL_SIZE, total);
@@ -385,12 +408,11 @@
       state.cursor = size - deal.length;
       deal.push(...state.order.slice(0, state.cursor));
     }
-    saveProgress();
+    if (hasSeenOnboarding()) saveProgress();
     return deal;
   }
 
   function startDeal() {
-    endWarmup();
     if (state.deal.length) graduate();
     state.deal = drawDeal();
     state.position = 0;
@@ -438,10 +460,6 @@
     byId("status-recommender").textContent = countOf("recommender");
   }
 
-  function cueMarkup() {
-    return state.firstShopper ? `<p class="cue">${esc(FIRST_CUE)}</p>` : "";
-  }
-
   function renderRail(round) {
     const history = round.history
       .map(
@@ -459,7 +477,6 @@
       .join("");
     dom.rail.innerHTML = `
       <div class="rail-inner">
-        ${cueMarkup()}
         <h2 class="shopper">${esc(shopperName(round))}</h2>
         <p class="shopper-note">${esc(shopperNote(round.shopper))}</p>
         <h3 class="rail-label">Recently bought</h3>
@@ -494,8 +511,8 @@
       </li>`;
   }
 
-  function productAt(index) {
-    return dom.stage.querySelector(`.product[data-index="${index}"]`);
+  function productAt(index, wall = dom.stage) {
+    return wall.querySelector(`.product[data-index="${index}"]`);
   }
 
   function resetWhy() {
@@ -508,6 +525,7 @@
   function renderRound() {
     const round = currentRound();
     state.choice = null;
+    cancelReveal();
     resetWhy();
     dom.play.classList.remove("is-bag");
     dom.rail.hidden = false;
@@ -515,7 +533,6 @@
     dom.stage.innerHTML = `
       <div class="toolbar">
         <h1 class="question" tabindex="-1">Which piece did they buy next?</h1>
-        ${cueMarkup()}
         <dl class="status">
           <div><dt>Shopper</dt><dd>${state.position + 1} of ${state.deal.length}</dd></div>
           <div><dt>You</dt><dd id="status-you">0</dd></div>
@@ -536,15 +553,92 @@
     preloadRound(state.rounds[state.deal[state.position + 1]]);
   }
 
-  function canWarmUp() {
-    return WARMUP_IDS.every((id) => state.articles.has(id) && state.photos.has(id));
+  // Plays the beats of a reveal one after another, so each tag is read before the next arrives.
+  // Only the next beat ever has a timer, so landing or dropping the rest leaves nothing behind.
+  function playReveal(beats, gapsMs) {
+    if (reducedMotion.matches) {
+      beats.forEach((beat) => beat());
+      return;
+    }
+    const reveal = { left: beats.slice(), timer: 0 };
+    state.reveal = reveal;
+    const playNext = () => {
+      const beat = reveal.left.shift();
+      if (reveal.left.length) reveal.timer = window.setTimeout(playNext, gapsMs[beats.length - reveal.left.length - 1]);
+      else endReveal();
+      beat();
+    };
+    playNext();
   }
 
-  function showNotice() {
-    dom.notice.textContent = state.warmup && !dom.play.hidden ? WARMUP.notice : standardNotice;
+  function endReveal() {
+    cancelReveal();
+    state.landedAt = performance.now();
   }
 
-  function warmupPieceMarkup({ id, title }, index) {
+  function cancelReveal() {
+    window.clearTimeout(state.reveal?.timer);
+    state.reveal = null;
+  }
+
+  // Lands every tag still to come. Anything that leaves the four cards calls this first, so the
+  // bag, the drawers and the other tab never meet a round that is half told.
+  function settleReveal() {
+    if (!state.reveal) return;
+    const { left } = state.reveal;
+    endReveal();
+    left.forEach((beat) => beat());
+  }
+
+  // A press this soon after the last tag was aimed at the reveal, not at what has just appeared.
+  function hasJustLanded() {
+    return performance.now() - state.landedAt < LANDING_GRACE_MS;
+  }
+
+  // Your pick, then the AI's, then the answer. A card that is both picks keeps the red frame, so
+  // the AI's tag never looks as if it replaced yours.
+  function revealTags(board, { you, ai, bought }, gapsMs, onLand) {
+    const land = (tag, index, frame) => {
+      const product = productAt(index, board);
+      const labels = product.querySelector(".labels");
+      if (frame) product.classList.add(frame);
+      labels.insertAdjacentHTML("beforeend", TAGS[tag]);
+      snap(labels.lastElementChild);
+      onLand(tag, index);
+    };
+    board.classList.add("is-picking");
+    playReveal(
+      [
+        () => land("you", you, "is-choice"),
+        () => land("ai", ai, ai !== you && "is-ai"),
+        () => {
+          board.classList.replace("is-picking", "is-revealed");
+          land("bought", bought, "is-bought");
+        },
+      ],
+      gapsMs,
+    );
+  }
+
+  // Animated from here rather than by a class, because a CSS animation starts again whenever its
+  // element is re-rendered, sorted, or hidden and shown.
+  function snap(element) {
+    if (reducedMotion.matches) return;
+    element.animate([{ transform: "scale(1.3)" }, { transform: "none" }], { duration: SNAP_MS, easing: SNAP_EASING });
+  }
+
+  // The count is small and far from the cards, so it also turns the green of Bought and fades back.
+  function tickCount(count) {
+    if (reducedMotion.matches) return;
+    const color = "var(--color-bought)";
+    count.animate([{ transform: "scale(1.3)", color, easing: SNAP_EASING }, { transform: "none", color, offset: SNAP_MS / SCORE_MS }, {}], SCORE_MS);
+  }
+
+  function canDemo() {
+    return DEMO_IDS.every((id) => state.articles.has(id) && state.photos.has(id));
+  }
+
+  function demoPieceMarkup({ id, title }, index) {
     const article = state.articles.get(id);
     const price = priceLabel(article);
     return `
@@ -553,7 +647,7 @@
           <div class="photo">${garment(article, { hd: true })}</div>
           <span class="pick-bar" aria-hidden="true">Pick this one</span>
           <p class="labels" aria-hidden="true"></p>
-          <button type="button" class="card-pick" aria-label="Pick piece ${index + 1} of ${WARMUP.pieces.length}: ${esc(title)}, ${esc(price)}">
+          <button type="button" class="card-pick" aria-label="Pick piece ${index + 1} of ${DEMO.pieces.length}: ${esc(title)}, ${esc(price)}">
             <span class="card-title">${esc(title)}</span>
             <span class="card-price">${esc(price)}</span>
           </button>
@@ -561,140 +655,114 @@
       </li>`;
   }
 
-  // Runs before shopper 1, or again from Help. A game in progress is set aside as it stands, so
-  // leaving the warm-up puts back the same shopper with nothing counted twice.
-  function renderWarmup() {
-    let paused = state.warmup?.paused;
-    if (!state.warmup && state.deal.length) paused = { rail: [...dom.rail.childNodes], stage: [...dom.stage.childNodes] };
-    endWarmup();
-    cancelAutoSort();
-    state.warmup = { choice: null, timers: [], paused };
-    showNotice();
-    dom.play.classList.remove("is-bag");
-    dom.play.classList.add("is-warmup");
-    dom.rail.hidden = false;
-    const history = WARMUP.history
+  function renderDemo() {
+    state.demoChoice = null;
+    byId("demo-history").innerHTML = DEMO.history
       .map(
         ({ id, title, note }) => `
-        <li class="past">
+        <li>
           <span class="photo">${garment(state.articles.get(id))}</span>
-          <span class="past-text">
-            <span class="past-title">${esc(title)}</span>
-            <span class="past-colour">${esc(note)}</span>
-          </span>
+          <span><span class="past-title">${esc(title)}</span><span class="past-colour">${esc(note)}</span></span>
         </li>`,
       )
       .join("");
-    dom.rail.innerHTML = `
-      <div class="rail-inner">
-        <h2 class="shopper">Practice shopper</h2>
-        <p class="shopper-note">Made up, but the tartan is real</p>
-        <h3 class="rail-label">Recently bought</h3>
-        <ul class="history">${history}</ul>
-      </div>`;
-    dom.stage.innerHTML = `
-      <div class="toolbar">
-        <h1 class="question" tabindex="-1">Which piece did they buy next?</h1>
-        <button type="button" class="link" data-action="leave-warmup" aria-label="Skip the warm-up">Skip</button>
-      </div>
-      <div class="board">
-        <ol class="wall">${WARMUP.pieces.map(warmupPieceMarkup).join("")}</ol>
-        <div class="dock">
-          <div class="verdict">
-            <div class="verdict-copy" aria-live="polite"><p class="prompt">The AI has already picked. Your turn.</p></div>
-          </div>
-        </div>
-      </div>`;
-    watchHdPhotos(dom.stage);
-    if (!paused) preloadRound(state.rounds[state.order[state.cursor]]);
+    dom.demoWall.classList.remove("is-picking", "is-revealed");
+    dom.demoWall.innerHTML = DEMO.pieces.map(demoPieceMarkup).join("");
+    dom.demoKey.innerHTML = DEMO.key
+      .map(({ tag, meaning }) => `<div data-tag="${tag}"><dt>${TAGS[tag]}</dt><dd>${esc(meaning)}</dd><dd class="demo-answer"></dd></div>`)
+      .join("");
+    dom.demoVerdict.textContent = "";
+    dom.demoSkip.hidden = false;
+    dom.demoStart.hidden = true;
+    dom.demoStart.textContent = state.results.length ? "Back to the game" : "Start playing";
+    watchHdPhotos(dom.demoWall);
   }
 
-  function warmupExitLabel() {
-    if (!state.warmup.paused) return "Start shopper 1";
-    return dealFinished() ? "Back to your bag" : `Back to shopper ${state.position + 1}`;
+  // The sheet opens over whatever the game is showing and leaves it untouched. A visitor who
+  // arrives on The model is left to read, and meets the demo when they first come to play.
+  function offerDemo() {
+    if (!state.demoDue || dom.play.hidden || document.querySelector("dialog[open]")) return;
+    state.demoDue = false;
+    settleReveal();
+    cancelAutoSort();
+    renderDemo();
+    dom.demo.showModal();
+    dom.demo.scrollTop = 0;
   }
 
-  // The tags land one at a time, so each colour is read before the next arrives.
-  function chooseWarmup(index, fromKeyboard = false) {
-    if (state.warmup.choice !== null) return;
-    state.warmup.choice = index;
-    markOnboarded();
-    const aiPick = WARMUP.pieces.findIndex((piece) => piece.isAiPick);
-    const bought = WARMUP.pieces.findIndex((piece) => piece.isBought);
-    const tag = (i, name, label, place = "beforeend") => {
-      productAt(i).classList.add(name);
-      productAt(i).querySelector(".labels").insertAdjacentHTML(place, label);
+  // Each tag also fills in its row of the key as it lands, one colour at a time.
+  function chooseDemo(index, fromKeyboard = false) {
+    if (state.demoChoice !== null) return;
+    state.demoChoice = index;
+    if (document.activeElement === dom.demoSkip) byId("demo-title").focus({ preventScroll: true });
+    dom.demoSkip.hidden = true;
+    dom.demoWall.querySelectorAll(".card-pick").forEach((button) => button.setAttribute("aria-disabled", "true"));
+    const places = {
+      you: index,
+      ai: DEMO.pieces.findIndex((piece) => piece.isAiPick),
+      bought: DEMO.pieces.findIndex((piece) => piece.isBought),
     };
-    const beats = [
-      () => {
-        tag(index, "is-choice", TAGS.you);
-        clearTagsOfDock();
-      },
-      () => tag(aiPick, "is-ai", TAGS.ai),
-      () => {
-        tag(bought, "is-bought", TAGS.bought, "afterbegin");
-        showWarmupVerdict(index);
-        clearTagsOfDock();
-        if (fromKeyboard) dom.stage.querySelector(".verdict .button").focus({ preventScroll: true });
-      },
-    ];
-    dom.stage.querySelector(".toolbar .link").style.visibility = "hidden";
-    dom.stage.querySelector(".board").classList.add("is-revealed");
-    dom.stage.querySelectorAll(".card-pick").forEach((button) => button.setAttribute("aria-disabled", "true"));
-    beats.forEach((beat, i) => {
-      if (i === 0 || reducedMotion.matches) beat();
-      else state.warmup.timers.push(window.setTimeout(beat, i * BEAT_MS));
+    revealTags(dom.demoWall, places, DEMO_GAPS_MS, (tag, place) => {
+      const row = dom.demoKey.querySelector(`[data-tag="${tag}"]`);
+      row.classList.add("is-known");
+      row.querySelector(".demo-answer").textContent = DEMO.pieces[place].title;
+      if (tag === "bought") finishDemo(index, fromKeyboard);
     });
   }
 
-  function showWarmupVerdict(index) {
-    dom.stage.querySelector(".verdict-copy").innerHTML = `
-      <h2>${esc(WARMUP.pieces[index].verdict)}</h2>
-      <p>Bought pieces fill <strong>your bag</strong>. <strong>See why</strong> explains the AI.</p>`;
-    dom.stage
-      .querySelector(".verdict")
-      .insertAdjacentHTML("beforeend", `<button type="button" class="button" data-action="leave-warmup">${warmupExitLabel()}</button>`);
-    WARMUP.pieces.forEach((piece, i) => {
+  function finishDemo(index, fromKeyboard) {
+    dom.demoVerdict.textContent = DEMO.pieces[index].verdict;
+    dom.demoStart.hidden = false;
+    dom.demoStart.scrollIntoView({ block: "nearest" });
+    if (fromKeyboard) dom.demoStart.focus({ preventScroll: true });
+    DEMO.pieces.forEach((piece, i) => {
       const facts = [piece.title, piece.isBought && "bought", i === index && "your pick", piece.isAiPick && "AI pick"];
-      productAt(i).querySelector(".card-pick").setAttribute("aria-label", facts.filter(Boolean).join(", "));
+      productAt(i, dom.demoWall).querySelector(".card-pick").setAttribute("aria-label", facts.filter(Boolean).join(", "));
     });
   }
 
-  function endWarmup() {
-    if (!state.warmup) return;
-    state.warmup.timers.forEach(window.clearTimeout);
-    state.warmup = null;
-    dom.play.classList.remove("is-warmup");
-    showNotice();
+  function onDemoClick(event) {
+    // The sheet can still be clicked while it slides away, and by then the game is back in play.
+    if (!dom.demo.open) return;
+    const product = event.target.closest(".product");
+    if (product && event.detail > 1) return;
+    if (state.reveal) settleReveal();
+    else if (hasJustLanded()) return;
+    else if (product) chooseDemo(Number(product.dataset.index), event.detail === 0);
+    else if (event.target === dom.demo || event.target.closest("[data-close]")) dom.demo.close();
   }
 
-  function leaveWarmup() {
-    const { paused } = state.warmup;
-    markOnboarded();
-    if (paused) {
-      endWarmup();
-      dom.rail.replaceChildren(...paused.rail);
-      dom.stage.replaceChildren(...paused.stage);
-      dom.rail.hidden = dealFinished();
-      dom.play.classList.toggle("is-bag", dealFinished());
-      watchHdPhotos(dom.stage);
-      window.scrollTo(0, 0);
-      if (state.choice !== null) clearTagsOfDock();
-    } else {
-      startDeal();
+  function onDemoKeydown(event, target) {
+    const isEnter = event.key === "Enter";
+    if (/^[1-3]$/.test(event.key)) {
+      event.preventDefault();
+      chooseDemo(Number(event.key) - 1, true);
+    } else if ((isEnter || event.key === " ") && (state.reveal || hasJustLanded())) {
+      event.preventDefault();
+      settleReveal();
+    } else if (isEnter && state.demoChoice !== null && !target.closest("[data-close]")) {
+      event.preventDefault();
+      dom.demo.close();
     }
+  }
+
+  function onDemoClose() {
+    cancelReveal();
+    markOnboarded();
     dom.stage.querySelector("h1").focus({ preventScroll: true });
   }
 
-  // On a phone the verdict sticks to the bottom edge, where it can cover the tags.
-  function clearTagsOfDock() {
+  // On a phone the verdict sticks to the bottom edge, where it can cover the tags. Tags sit on the
+  // foot of a photo, so passing the photos makes room for all four before any answer is given.
+  function clearTagsOfDock(selector = ".label") {
     if (!phone.matches) return;
-    const tags = Array.from(dom.stage.querySelectorAll(".wall .label"), (tag) => tag.getBoundingClientRect().bottom);
+    const feet = Array.from(dom.stage.querySelectorAll(`.wall ${selector}`), (element) => element.getBoundingClientRect().bottom);
     const dockTop = window.innerHeight - dom.stage.querySelector(".dock").offsetHeight;
-    const covered = Math.max(...tags) + TAG_CLEARANCE - dockTop;
-    if (covered <= 0) return;
+    const covered = Math.max(...feet) + TAG_CLEARANCE - dockTop;
+    const above = Math.min(...feet) - TAG_ROOM;
+    if (covered <= 0 && above >= 0) return;
     const { top } = dom.stage.querySelector(".wall").getBoundingClientRect();
-    window.scrollBy({ top: Math.max(covered, top), behavior: reducedMotion.matches ? "auto" : "smooth" });
+    window.scrollBy({ top: covered > 0 ? Math.max(covered, top) : above, behavior: reducedMotion.matches ? "auto" : "smooth" });
   }
 
   // Fades the past orders that were no help, so the ones that gave the answer away stand out.
@@ -771,7 +839,7 @@
     const aiRight = aiPick === bought;
     let headline = "Neither of you got it";
     if (you && aiRight) headline = "You both got it";
-    else if (you) headline = "You got it. The AI did not.";
+    else if (you) headline = "You got it";
     else if (aiRight) headline = "The AI got it";
     const note = aiRight
       ? `The AI ranked it ${ordinal(bought.xgb_rank_overall)} of ${round.pool_size}.`
@@ -784,33 +852,48 @@
   }
 
   function labelsFor(card, isYourPick, isMissed = false) {
-    return [card.is_purchased && TAGS.bought, isYourPick && TAGS.you, card.xgb_rank_in_round === 1 && TAGS.ai, isMissed && TAGS.missed]
+    return [isYourPick && TAGS.you, card.xgb_rank_in_round === 1 && TAGS.ai, card.is_purchased && TAGS.bought, isMissed && TAGS.missed]
       .filter(Boolean)
       .join("");
   }
 
-  function choose(index, fromKeyboard = false) {
+  // The result is recorded at once and shown on the last beat, so no interruption can lose it.
+  function choose(index, { fromKeyboard = false, fromDrawer = false } = {}) {
     if (state.choice !== null) return;
     const round = currentRound();
     const bought = boughtCard(round);
+    const aiPick = topCard(round, "xgb_rank_in_round");
+    const focused = document.activeElement;
+    const [aiGap, boughtGap] = ROUND_GAPS_MS;
     state.choice = index;
     state.results.push({
       round,
       choice: index,
       you: round.candidates[index] === bought,
-      recommender: topCard(round, "xgb_rank_in_round") === bought,
+      recommender: aiPick === bought,
       popular: topCard(round, "pop_rank_in_round") === bought,
     });
+    saveProgress();
+    revealTags(
+      dom.stage.querySelector(".board"),
+      { you: index, ai: round.candidates.indexOf(aiPick), bought: round.candidates.indexOf(bought) },
+      [fromDrawer ? DRAWER_MS + aiGap : aiGap, boughtGap],
+      (tag) => {
+        if (tag === "you") clearTagsOfDock(".photo");
+        if (tag !== "bought") return;
+        showResult(round, index);
+        if (fromKeyboard && document.activeElement === focused) {
+          dom.stage.querySelector('[data-action="next"]').focus({ preventScroll: true });
+        }
+      },
+    );
+  }
+
+  function showResult(round, index) {
     round.candidates.forEach((card, i) => {
       const facts = [card.is_purchased && "bought", i === index && "your pick", card.xgb_rank_in_round === 1 && "AI pick"];
-      const product = productAt(i);
-      product.classList.toggle("is-bought", card.is_purchased);
-      product.classList.toggle("is-choice", i === index);
-      product.classList.toggle("is-ai", card.xgb_rank_in_round === 1);
-      product.querySelector(".labels").innerHTML = labelsFor(card, i === index);
-      product.querySelector(".card-pick").setAttribute("aria-label", cardLabel(card, i, facts));
+      productAt(i).querySelector(".card-pick").setAttribute("aria-label", cardLabel(card, i, facts));
     });
-    dom.stage.querySelector(".board").classList.add("is-revealed");
     setVerdict(verdict(round, index));
     const last = state.position + 1 === state.deal.length;
     dom.stage.querySelector(".verdict").insertAdjacentHTML(
@@ -822,14 +905,13 @@
     emphasise(state.nudgeWhy ? "why" : "next");
     if (state.firstShopper) showClue(round);
     updateCounts();
+    const { you, recommender } = state.results.at(-1);
+    [dom.bagCount, you && byId("status-you"), recommender && byId("status-recommender")].filter(Boolean).forEach(tickCount);
     clearTagsOfDock();
-    if (fromKeyboard) {
-      dom.stage.querySelector('[data-action="next"]').focus({ preventScroll: true });
-    }
   }
 
   function next() {
-    if (state.choice === null) return;
+    if (state.choice === null || state.reveal) return;
     graduate();
     state.position += 1;
     if (dealFinished()) {
@@ -1006,13 +1088,15 @@
     const name = event.target.closest("[data-action]")?.dataset.action;
     const index = Number(product?.dataset.index);
     // The second half of a double click lands after the screen has changed and must not count.
-    if (product && event.detail > 1) return;
-    if (state.warmup) {
-      if (product) chooseWarmup(index);
-      else if (name === "leave-warmup") leaveWarmup();
-    } else if (product) {
+    if ((product || name === "next") && event.detail > 1) return;
+    if (state.reveal && name !== "details") {
+      settleReveal();
+      return;
+    }
+    if (hasJustLanded()) return;
+    if (product) {
       if (name === "details" || state.choice !== null) openChoiceDetails(index);
-      else choose(index);
+      else choose(index, { fromKeyboard: event.detail === 0 });
     } else if (name === "next") next();
     else if (name === "why") setWhyOpen(!state.whyOpen);
     else if (name === "reset-why") resetFilters();
@@ -1048,6 +1132,7 @@
   }
 
   function openDetails(items, position) {
+    settleReveal();
     state.detail = { items, position };
     renderDetails();
     dom.detail.showModal();
@@ -1109,7 +1194,7 @@
     else if (name === "pick") {
       const { items, position } = state.detail;
       dom.detail.close();
-      choose(items[position].index);
+      choose(items[position].index, { fromKeyboard: event.detail === 0, fromDrawer: true });
     }
   }
 
@@ -1131,6 +1216,7 @@
   }
 
   function openBag() {
+    settleReveal();
     renderBagDrawer();
     dom.bag.showModal();
     byId("bag-title").focus({ preventScroll: true });
@@ -1152,15 +1238,13 @@
           </li>`;
       })
       .join("");
-    byId("bag-body").innerHTML = rows
-      ? `<p class="muted">${bagTotal()}</p><ol class="bag-lines">${rows}</ol>`
-      : "<p>Your bag is empty. Each shopper adds the piece they bought.</p>";
+    byId("bag-body").innerHTML = rows ? `<p class="muted">${bagTotal()}</p><ol class="bag-lines">${rows}</ol>` : "<p>Your bag is empty.</p>";
     renderBagActions(false);
   }
 
   function renderBagActions(confirming) {
     const foot = byId("bag-foot");
-    foot.hidden = !state.deal.length;
+    foot.hidden = !state.deal.length || state.demoDue;
     foot.innerHTML = confirming
       ? `<p>This empties your bag and starts with 8 new shoppers.</p>
          <div class="button-pair">
@@ -1184,7 +1268,6 @@
       dom.bag.close();
       selectTab(dom.tabs[0]);
       if (name !== "view") startDeal();
-      else if (state.warmup) leaveWarmup();
       dom.stage.querySelector("h1").focus({ preventScroll: true });
     }
   }
@@ -1248,7 +1331,6 @@
             <div class="summary-result"><dt>Result</dt><dd>${result}</dd></div>
           </dl>
           <button type="button" class="button" data-action="new-deal">Next ${total} shoppers</button>
-          <p class="summary-note">New shoppers every time, until you have met all ${state.rounds.length}.</p>
         </aside>
       </div>`;
     updateCounts();
@@ -1365,9 +1447,9 @@
     const opener = state.rounds.find((round) => round.round_id === OPENING_ROUND_ID);
     const percent = (share) => `${Math.round(share * 100)}%`;
     byId("shopper-notes").innerHTML = `
-      <p>The ${number.format(meta.n_rounds)} shoppers come from ${number.format(meta.test_shoppers)} real customers who bought something that week. Of the four pieces you see, one was bought. The other three were on the same shortlist and left behind.</p>
-      <p>They were chosen as a mix: some the AI gets right, some it gets wrong. It picks correctly for ${percent(meta.ai_round_accuracy)} of them, and the best-seller list for ${percent(meta.pop_round_accuracy)}. Judge the model by the results above, not by this game.</p>
-      <p>Shoppers are numbered for the game. ${opener ? `New players start with ${esc(lowerFirst(shopperName(opener)))}, whose orders hold a clear clue. ` : ""}No customer id leaves the data.</p>`;
+      <p>${number.format(meta.n_rounds)} rounds sampled from ${number.format(meta.test_shoppers)} shoppers active in the test week. Each round pairs one purchased item with three unpurchased candidates from the same shortlist.</p>
+      <p>Rounds are balanced across easy and hard cases (${percent(meta.ai_round_accuracy)} AI accuracy, ${percent(meta.pop_round_accuracy)} best-seller accuracy), so use the NDCG@10 benchmarks above to evaluate the model.</p>
+      <p>Shoppers are anonymised sequentially; no customer ids are exported.${opener ? ` New visits begin on ${esc(lowerFirst(shopperName(opener)))}.` : ""}</p>`;
   }
 
   function renderExamples() {
@@ -1384,10 +1466,16 @@
       const article = state.articles.get(photo.dataset.article);
       if (article) photo.innerHTML = garment(article, { loading: "lazy" });
     });
-    dom.helpReplay.hidden = !canWarmUp();
+    dom.helpReplay.hidden = !canDemo();
+  }
+
+  function openHelp() {
+    settleReveal();
+    dom.help.showModal();
   }
 
   function selectTab(tab) {
+    settleReveal();
     dom.tabs.forEach((other) => {
       const selected = other === tab;
       other.setAttribute("aria-selected", String(selected));
@@ -1396,8 +1484,8 @@
     });
     const hash = tab.id === "tab-model" ? "#model" : "#play";
     if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
-    showNotice();
     window.scrollTo(0, 0);
+    offerDemo();
   }
 
   function wireTabs() {
@@ -1438,8 +1526,9 @@
     try {
       window.localStorage.setItem(ONBOARD_KEY, "1");
     } catch (error) {
-      /* Private windows may refuse storage; the warm-up then runs again on the next visit. */
+      /* Private windows may refuse storage; the demo then runs again on the next visit. */
     }
+    saveProgress();
   }
 
   function wireDrawers() {
@@ -1447,8 +1536,9 @@
       drawer.addEventListener("click", (event) => {
         if (event.target === drawer || event.target.closest("[data-close]")) drawer.close();
       });
+      drawer.addEventListener("close", offerDemo);
     });
-    document.querySelectorAll('[data-open="help"]').forEach((trigger) => trigger.addEventListener("click", () => dom.help.showModal()));
+    document.querySelectorAll('[data-open="help"]').forEach((trigger) => trigger.addEventListener("click", openHelp));
     document.querySelectorAll('[data-open="bag"]').forEach((trigger) => trigger.addEventListener("click", openBag));
     dom.detail.addEventListener("click", onDetailClick);
     dom.detail.addEventListener("keydown", onDetailKeydown);
@@ -1459,10 +1549,12 @@
     });
     dom.helpReplay.addEventListener("click", () => {
       dom.help.close();
-      selectTab(dom.tabs[0]);
-      renderWarmup();
-      dom.stage.querySelector("h1").focus({ preventScroll: true });
+      state.demoDue = true;
+      if (dom.play.hidden) selectTab(dom.tabs[0]);
+      else offerDemo();
     });
+    dom.demo.addEventListener("click", onDemoClick);
+    dom.demo.addEventListener("close", onDemoClose);
   }
 
   let apiChecked = false;
@@ -1568,47 +1660,34 @@
     });
   }
 
-  function onWarmupKeydown(event, target) {
-    if (event.key === "Escape") {
-      leaveWarmup();
-    } else if (/^[1-3]$/.test(event.key)) {
-      event.preventDefault();
-      chooseWarmup(Number(event.key) - 1, true);
-    } else if (
-      event.key === "Enter" &&
-      dom.stage.querySelector(".verdict .button") &&
-      !target.closest("[data-action], a, summary, .nav-link, .bag-button")
-    ) {
-      event.preventDefault();
-      leaveWarmup();
-    }
-  }
-
   function onKeydown(event) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target instanceof Element ? event.target : document.body;
     const typing = target.closest('textarea, select, input:not([type="checkbox"], [type="radio"])');
     if (typing) return;
     // A held key must not pick a piece, confirm it and move on in one press.
-    if (event.repeat && /^(?:[1-4]|Enter)$/.test(event.key)) {
+    if (event.repeat && (/^(?:[1-4]|Enter)$/.test(event.key) || (event.key === " " && target.closest("button")))) {
       event.preventDefault();
+      return;
+    }
+    if (dom.demo.open) {
+      onDemoKeydown(event, target);
       return;
     }
     if (document.querySelector("dialog[open]")) return;
     if (dom.play.hidden || !dom.stage.querySelector(".card-pick")) return;
-    if (state.warmup) {
-      onWarmupKeydown(event, target);
+    const isEnter = event.key === "Enter";
+    const isFree = !target.closest(OWN_ENTER);
+    if (isFree && (isEnter || event.key === " ") && (state.reveal || hasJustLanded())) {
+      event.preventDefault();
+      settleReveal();
     } else if (event.key === "Escape" && state.whyOpen) {
       setWhyOpen(false);
       dom.stage.querySelector('[data-action="why"]').focus({ preventScroll: true });
     } else if (/^[1-4]$/.test(event.key) && state.choice === null) {
       event.preventDefault();
-      choose(Number(event.key) - 1, true);
-    } else if (
-      event.key === "Enter" &&
-      state.choice !== null &&
-      !target.closest('[data-action], a, summary, .card-details, .nav-link, .bag-button, .rail-item')
-    ) {
+      choose(Number(event.key) - 1, { fromKeyboard: true });
+    } else if (isFree && isEnter && state.choice !== null) {
       event.preventDefault();
       next();
     }
@@ -1659,8 +1738,9 @@
     state.order = saved ? saved.order : openingOrder();
     state.cursor = saved ? Math.min(saved.cursor, state.order.length) : 0;
     state.firstShopper = !hasSeenOnboarding();
-    if (state.firstShopper && canWarmUp()) renderWarmup();
-    else startDeal();
+    startDeal();
+    state.demoDue = state.firstShopper && canDemo();
+    offerDemo();
   }
 
   wireNetworkHint();

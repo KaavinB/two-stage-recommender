@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Next Week's Bag</title>
-  <meta name="description" content="See what a real H&amp;M shopper bought, then pick what they bought the following week. An AI that never saw that week picks too.">
+  <meta name="description" content="Guess what a shopper bought next from their order history and compare against a two-stage recommender.">
   <meta name="theme-color" content="#000000">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Next Week's Bag">
-  <meta property="og:description" content="Four pieces, one real shopper. Pick what they bought next, and see whether the AI read them better.">
+  <meta property="og:description" content="Guess what a shopper bought next from their order history and compare against a two-stage recommender.">
   <meta name="twitter:card" content="summary">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -20,7 +20,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header>
-    <p class="notice" id="notice">Real shopping history from the week of 16 September 2020</p>
+    <p class="notice">Week of 16 September 2020</p>
     <div class="masthead">
       <div class="nav" role="tablist" aria-label="Pages">
         <button type="button" class="nav-link" role="tab" id="tab-play" aria-controls="view-play" aria-selected="true">Play</button>
@@ -53,35 +53,35 @@
     <div class="model" id="view-model" role="tabpanel" aria-labelledby="tab-model" hidden>
       <header class="model-head">
         <h1>The model</h1>
-        <p>The AI learned from 31.8 million purchases, all made before 16 September 2020. It has never seen the week you are playing.</p>
+        <p>Trained on 31.8 million purchases made before 16 September 2020, with the test week held out.</p>
       </header>
 
       <section aria-labelledby="picks-title">
-        <h2 id="picks-title" tabindex="-1">Four lists find the pieces</h2>
-        <p class="model-text">It starts with 105,542 pieces and narrows them to about 155 for each shopper, using four lists you will know from any online shop.</p>
+        <h2 id="picks-title" tabindex="-1">Candidate generation</h2>
+        <p class="model-text">Narrows 105,542 catalogue items to roughly 155 candidates per shopper across four sources.</p>
         <ul class="lists">
           <li>
             <div class="photo" data-example="two_tower"></div>
             <h3>You may also like</h3>
-            <p>The 100 pieces closest to the shopper's taste, worked out from their past orders.</p>
+            <p>Top 100 items closest to the shopper's embedding from past orders.</p>
             <p class="muted">Two-tower retrieval</p>
           </li>
           <li>
             <div class="photo" data-example="copurchase"></div>
             <h3>Others also bought</h3>
-            <p>Up to 40 pieces that other shoppers bought alongside theirs in the last four weeks.</p>
+            <p>Up to 40 items frequently bought alongside the shopper's recent orders.</p>
             <p class="muted">Co-purchase</p>
           </li>
           <li>
             <div class="photo" data-example="repeat"></div>
             <h3>Buy it again</h3>
-            <p>Everything they bought themselves in the last four weeks.</p>
+            <p>Items the shopper purchased in the prior four weeks.</p>
             <p class="muted">Repeat purchase</p>
           </li>
           <li>
             <div class="photo" data-example="popular"></div>
             <h3>Best sellers</h3>
-            <p>The 30 pieces that sold most in the week before.</p>
+            <p>Top 30 items by unit volume in the preceding week.</p>
             <p class="muted">Popularity</p>
           </li>
         </ul>
@@ -89,14 +89,13 @@
 
       <div class="model-split">
         <section aria-labelledby="ranking-title">
-          <h2 id="ranking-title">One ranking puts them in order</h2>
-          <p>A second model reads 26 facts about each piece on the shortlist. How fast is it selling? Does the shopper already own the style? How close is it to what they usually buy?</p>
-          <p>It scores every piece and sorts the list. In the game, its pick is the piece it puts highest of the four.</p>
-          <p class="muted">XGBoost ranker</p>
+          <h2 id="ranking-title">Ranking</h2>
+          <p>An XGBoost model scores each shortlisted item using 26 features covering recent sales velocity, repeat history, and embedding similarity.</p>
+          <p>In the game, the highest-scoring of the four candidates is shown as the AI pick.</p>
         </section>
         <section aria-labelledby="results-title">
           <h2 id="results-title" tabindex="-1">Results</h2>
-          <p>Tested on every shopper who bought something that week. The score, NDCG@10, rises when the pieces they bought land near the top of the first ten.</p>
+          <p>Evaluated across all active shoppers in the test week using NDCG@10.</p>
           <div id="results"><p class="muted">Loading</p></div>
         </section>
       </div>
@@ -203,30 +202,30 @@ make docker-run
       <button type="button" class="icon-button" data-close aria-label="Close help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 5.5 13 13M18.5 5.5l-13 13"/></svg></button>
     </div>
     <div class="drawer-body help">
-      <p>See what a real shopper bought, then pick the piece they bought the next week. The AI picks too.</p>
+      <p>Look at a shopper's recent orders and guess which of the four pieces they bought the following week.</p>
       <ul class="legend">
         <li>
           <div class="photo legend-bought" data-article="0623275006"></div>
           <span class="label label-bought">Bought</span>
-          <p>What they really bought. It goes in your bag.</p>
+          <p>Actual purchase.</p>
         </li>
         <li>
           <div class="photo legend-you" data-article="0681264008"></div>
           <span class="label label-you">Your pick</span>
-          <p>Your guess. Match green to score.</p>
+          <p>Your guess.</p>
         </li>
         <li>
           <div class="photo legend-ai" data-article="0667411001"></div>
           <span class="label label-ai">AI pick</span>
-          <p>The AI's guess. See why shows how it ranked all four.</p>
+          <p>Model's top rank.</p>
         </li>
       </ul>
       <dl class="facts">
-        <div><dt>See why</dt><dd>After a pick, the numbers behind the AI</dd></div>
-        <div><dt>Details</dt><dd>The full description of any piece</dd></div>
-        <div><dt>Your bag</dt><dd>What they bought, and who guessed it</dd></div>
+        <div><dt>See why</dt><dd>Ranking scores and candidate sources</dd></div>
+        <div><dt>Details</dt><dd>Full item description and article number</dd></div>
+        <div><dt>Your bag</dt><dd>Completed rounds and scores</dd></div>
       </dl>
-      <button type="button" class="button button-secondary" id="help-replay" hidden>Replay the warm-up</button>
+      <button type="button" class="button button-secondary" id="help-replay" hidden>Replay the demo</button>
       <section class="help-keys" aria-labelledby="keys-title">
         <h3 id="keys-title">On a keyboard</h3>
         <dl class="keys">
@@ -239,6 +238,31 @@ make docker-run
     </div>
     <div class="drawer-foot">
       <button type="button" class="button" id="help-start" autofocus>Back to the game</button>
+    </div>
+  </dialog>
+
+  <dialog class="demo" id="demo-dialog" aria-labelledby="demo-title">
+    <div class="demo-head">
+      <h2 id="demo-title" tabindex="-1" autofocus>QUICK DEMO</h2>
+      <button type="button" class="link" id="demo-skip" data-close>Skip</button>
+    </div>
+    <div class="demo-body">
+      <section class="demo-clue" aria-labelledby="demo-clue-title">
+        <h3 id="demo-clue-title">Recently bought</h3>
+        <ul id="demo-history"></ul>
+      </section>
+      <section class="demo-play" aria-labelledby="demo-question">
+        <h3 id="demo-question">Pick what they bought next</h3>
+        <ol class="demo-wall" id="demo-wall"></ol>
+      </section>
+      <section class="demo-tags" aria-labelledby="demo-tags-title">
+        <h3 id="demo-tags-title">Key</h3>
+        <dl class="demo-key" id="demo-key"></dl>
+      </section>
+    </div>
+    <div class="demo-foot">
+      <p id="demo-verdict" aria-live="polite"></p>
+      <button type="button" class="button" id="demo-start" data-close hidden></button>
     </div>
   </dialog>
 

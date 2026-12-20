@@ -490,6 +490,17 @@ def test_site_scripts_parse(script):
     subprocess.run([NODE, "--check", str(SITE_DIR / script)], check=True)
 
 
+def test_every_element_the_script_looks_up_by_id_exists():
+    page = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    script = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+
+    looked_up = set(re.findall(r'byId\("([\w-]+)"\)', script))
+    declared = set(re.findall(r'\bid="([\w-]+)"', page + script))
+
+    assert "demo-dialog" in looked_up
+    assert looked_up - declared == set()
+
+
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 def test_two_drawings_never_share_an_svg_id():
     program = """
