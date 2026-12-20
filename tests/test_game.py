@@ -571,7 +571,7 @@ def test_home_page_is_the_game(site_client):
     [
         ("/styles.css", "text/css"),
         ("/garments.js", "text/javascript"),
-        ("/app.js", "text/javascript"),
+        ("/js/app.js", "text/javascript"),
         ("/favicon.svg", "image/svg+xml"),
         ("/game_data.json", "application/json"),
         ("/fonts/archivo-latin.woff2", "font/woff2"),
@@ -612,13 +612,47 @@ def test_stylesheet_loads_only_local_files():
     assert [url for url in urls if "//" in url] == []
 
 
+def test_every_font_file_is_used_by_the_page_or_the_stylesheet():
+    page = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    css = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+    fonts = sorted(path.relative_to(SITE_DIR).as_posix() for path in SITE_DIR.glob("fonts/*.woff2"))
+
+    assert fonts
+    assert [font for font in fonts if font not in page + css] == []
+
+
+def test_og_preview_image_matches_page_metadata_and_is_served(site_client):
+    from PIL import Image
+
+    page = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    og_url = re.search(r'<meta property="og:image" content="([^"]+)"', page).group(1)
+    width = int(re.search(r'<meta property="og:image:width" content="(\d+)"', page).group(1))
+    height = int(re.search(r'<meta property="og:image:height" content="(\d+)"', page).group(1))
+    filename = og_url.rsplit("/", 1)[-1]
+    image_path = SITE_DIR / filename
+
+    assert image_path.is_file()
+    with Image.open(image_path) as image:
+        assert image.size == (width, height)
+    resp = site_client.get(f"/{filename}")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("image/png")
+
+
+SITE_MODULES = sorted(path.relative_to(SITE_DIR).as_posix() for path in SITE_DIR.glob("js/*.js"))
+
+
+def read_site_modules():
+    return "\n".join((SITE_DIR / module).read_text(encoding="utf-8") for module in SITE_MODULES)
+
+
 @pytest.fixture(scope="module")
 def published_rounds():
     return json.loads((SITE_DIR / "game_data.json").read_text(encoding="utf-8"))["rounds"]
 
 
 def test_warm_up_pieces_are_photographed_and_never_a_choice_in_a_real_round(published_rounds):
-    script = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+    script = read_site_modules()
     warm_up = set(re.findall(r'\{ id: "(\d{10})"', script))
     manifest = SITE_DIR / "images" / MANIFEST_FILE
     photographed = set(json.loads(manifest.read_text("utf-8"))) if manifest.is_file() else warm_up
@@ -632,7 +666,7 @@ def test_warm_up_pieces_are_photographed_and_never_a_choice_in_a_real_round(publ
 
 
 def test_new_players_open_on_a_shopper_whose_history_gives_the_answer_away(published_rounds):
-    script = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+    script = read_site_modules()
     opening_id = int(re.search(r"OPENING_ROUND_ID = (\d+);", script).group(1))
 
     opener = next(r for r in published_rounds if r["round_id"] == opening_id)
@@ -678,15 +712,57 @@ def test_every_published_article_has_a_standard_and_an_hd_photo(published_rounds
 NODE = shutil.which("node")
 
 
+# Read from stdin with the type spelled out, because `node --check` on a .js file guesses the
+# type and lets syntax errors in an ES module through.
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
-@pytest.mark.parametrize("script", ["garments.js", "app.js"])
-def test_site_scripts_parse(script):
-    subprocess.run([NODE, "--check", str(SITE_DIR / script)], check=True)
+@pytest.mark.parametrize(
+    ("script", "input_type"),
+    [("garments.js", "commonjs"), *[(module, "module") for module in SITE_MODULES]],
+)
+def test_site_scripts_parse(script, input_type):
+    source = (SITE_DIR / script).read_text(encoding="utf-8")
+
+    subprocess.run(
+        [NODE, f"--input-type={input_type}", "--check"], input=source, text=True, check=True
+    )
+
+
+LINK_MODULES = """
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const modules = new Map();
+const load = (file) => {
+  if (!modules.has(file)) {
+    const source = fs.readFileSync(file, "utf8");
+    modules.set(file, new vm.SourceTextModule(source, { identifier: file }));
+  }
+  return modules.get(file);
+};
+const resolve = (specifier, referrer) =>
+  load(path.resolve(path.dirname(referrer.identifier), specifier));
+load(process.argv[1]).link(resolve).then(() => console.log(JSON.stringify([...modules.keys()])));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_page_module_reaches_every_module_and_each_import_is_exported():
+    page = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    entry = re.search(r'<script type="module" src="([^"]+)"></script>', page).group(1)
+
+    result = subprocess.run(
+        [NODE, "--experimental-vm-modules", "-e", LINK_MODULES, str(SITE_DIR / entry)],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+    assert sorted(json.loads(result.stdout)) == [str(SITE_DIR / module) for module in SITE_MODULES]
 
 
 def test_every_element_the_script_looks_up_by_id_exists():
     page = (SITE_DIR / "index.html").read_text(encoding="utf-8")
-    script = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+    script = read_site_modules()
 
     looked_up = set(re.findall(r'byId\("([\w-]+)"\)', script))
     declared = set(re.findall(r'\bid="([\w-]+)"', page + script))
