@@ -49,5 +49,9 @@ jobs:
       - name: Install Playwright client
         run: npm ci --prefix tests/browser
 
+      # GitHub Actions sets HOME=/github/home (owned by UID 1001 / pwuser) while running container
+      # steps as root, which Firefox refuses at launch; /root matches the container's root UID.
       - name: Smoke-test the site in every browser
+        env:
+          HOME: /root
         run: npm --prefix tests/browser run test:all
