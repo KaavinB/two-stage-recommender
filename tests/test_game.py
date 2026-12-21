@@ -7,6 +7,7 @@ import subprocess
 from collections import Counter
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -15,13 +16,18 @@ import torch  # noqa: F401
 import xgboost as xgb
 from fastapi.testclient import TestClient
 
-from common.config import DataPaths
+import evaluation.export_game_data as exporter
+from common.config import TEST_WINDOW, DataPaths
 from common.features import RANKER_FEATURE_NAMES
 from evaluation.baselines import load_ground_truth, load_user_histories
 from evaluation.export_game_data import (
     AI_DISCOVERY,
     AI_REPEAT,
+    DEMO_ARTICLE_IDS,
     HARD,
+    HISTORY_SHOWN,
+    MAX_HISTORY_ITEMS,
+    SOURCE_EXAMPLE_IDS,
     RoundDraft,
     ScoredPools,
     age_label,
@@ -184,13 +190,14 @@ def purchased(game_round):
 
 def test_export_holds_exactly_the_documented_fields(game, rounds):
     cards = [card for game_round in rounds for card in game_round["candidates"]]
-    history = [item for game_round in rounds for item in game_round["history"]]
+    articles = [item for game_round in rounds for item in game_round["history"]]
+    articles += game["extra_articles"]
 
-    assert set(game) == {"meta", "benchmarks", "rounds"}
+    assert set(game) == {"meta", "benchmarks", "extra_articles", "rounds"}
     assert set(game["meta"]) == META_KEYS
     assert {frozenset(game_round) for game_round in rounds} == {frozenset(ROUND_KEYS)}
     assert {frozenset(game_round["shopper"]) for game_round in rounds} == {frozenset(SHOPPER_KEYS)}
-    assert {frozenset(item) for item in history} == {frozenset(ARTICLE_KEYS)}
+    assert {frozenset(item) for item in articles} == {frozenset(ARTICLE_KEYS)}
     assert {frozenset(card) for card in cards} == {frozenset(CANDIDATE_KEYS)}
     assert {frozenset(card["signals"]) for card in cards} == {frozenset(SIGNAL_KEYS)}
     assert {source for card in cards for source in card["sources"]} <= {
@@ -356,6 +363,111 @@ def test_article_ids_keep_their_leading_zeros(rounds, fixture_data):
 def test_history_shows_four_to_six_named_past_purchases(rounds):
     assert {len(r["history"]) for r in rounds} <= {4, 5, 6}
     assert all(item["prod_name"] for r in rounds for item in r["history"])
+
+
+def claims_of_unseen_orders(rounds):
+    """Cards whose history signals count a past order of the same piece, or of the same style,
+    that the round's history does not show."""
+    claims = []
+    for game_round in rounds:
+        shown = {item["article_id"] for item in game_round["history"]}
+        styles = {article_id[:7] for article_id in shown}
+        for card in game_round["candidates"]:
+            article_id, signals = card["article_id"], card["signals"]
+            if signals["ci_buy_cnt"] > 0 and article_id not in shown:
+                claims.append((game_round["round_id"], article_id, "piece"))
+            if signals["ci_same_product_code_cnt"] > 0 and article_id[:7] not in styles:
+                claims.append((game_round["round_id"], article_id, "style"))
+    return claims
+
+
+def test_no_card_claims_a_past_order_the_history_does_not_show(rounds):
+    assert claims_of_unseen_orders(rounds) == []
+
+
+def whole_pasts_of_every_customer(raw_transactions):
+    """The distinct article ids each customer bought before the test week, from the raw
+    transactions."""
+    pasts = {}
+    with raw_transactions.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row["t_dat"] < TEST_WINDOW[0]:
+                pasts.setdefault(row["customer_id"], set()).add(row["article_id"])
+    return {frozenset(articles) for articles in pasts.values()}
+
+
+def drop_the_oldest_past_item_of_every_odd_shopper(user_history):
+    """Rewrites the ``hist`` of the customers with an odd ``customer_idx`` without their oldest
+    distinct item, as if it fell outside the history window."""
+    table = pq.read_table(user_history)
+    rows = table.to_pylist()
+    for row in rows:
+        if row["customer_idx"] % 2 and row["hist"]:
+            oldest = list(dict.fromkeys(row["hist"]))[-1]
+            row["hist"] = [item for item in row["hist"] if item != oldest]
+    shutil.rmtree(user_history)
+    user_history.mkdir()
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), user_history / "part-0.parquet")
+
+
+def test_shoppers_with_a_past_order_outside_the_history_window_are_never_dealt(
+    game_inputs, tmp_path
+):
+    data_dir = shutil.copytree(game_inputs["data_dir"], tmp_path / "data")
+    paths = DataPaths(data_dir)
+    drop_the_oldest_past_item_of_every_odd_shopper(paths.snapshot("test").user_history)
+
+    game = export_game_data(
+        data_dir,
+        game_inputs["feature_dir"],
+        game_inputs["model_dir"],
+        tmp_path / "game_data.json",
+        n_rounds=N_ROUNDS,
+        seed=SEED,
+        results_summary=game_inputs["summary"],
+    )
+
+    whole_pasts = whole_pasts_of_every_customer(paths.raw_dir / "transactions_train.csv")
+    shown = [frozenset(item["article_id"] for item in r["history"]) for r in game["rounds"]]
+    assert game["rounds"]
+    assert [history for history in shown if history not in whole_pasts] == []
+
+
+def test_demo_pieces_are_exported_as_extra_articles_and_never_dealt(
+    game_inputs, rounds, tmp_path, monkeypatch
+):
+    demo = tuple(sorted({card["article_id"] for r in rounds for card in r["candidates"]})[:3])
+    monkeypatch.setattr(exporter, "DEMO_ARTICLE_IDS", demo)
+    monkeypatch.setattr(exporter, "EXTRA_ARTICLE_IDS", demo)
+
+    game = export(game_inputs, tmp_path / "game_data.json")
+
+    dealt = {card["article_id"] for r in game["rounds"] for card in r["candidates"]}
+    assert game["rounds"]
+    assert dealt.isdisjoint(demo)
+    assert [article["article_id"] for article in game["extra_articles"]] == list(demo)
+
+
+def articles_in(rounds, part):
+    return {article["article_id"] for r in rounds for article in r[part]}
+
+
+@pytest.mark.parametrize(
+    ("part", "other"),
+    [("history", "candidates"), ("candidates", "history")],
+    ids=["only-in-a-history", "only-dealt"],
+)
+def test_articles_without_a_photo_are_never_shown_in_a_round(
+    part, other, game_inputs, rounds, tmp_path, monkeypatch
+):
+    unphotographed = min(articles_in(rounds, part) - articles_in(rounds, other))
+    monkeypatch.setattr(exporter, "UNPHOTOGRAPHED_ARTICLE_IDS", frozenset({unphotographed}))
+
+    game = export(game_inputs, tmp_path / "game_data.json")
+
+    shown = articles_in(game["rounds"], "history") | articles_in(game["rounds"], "candidates")
+    assert game["rounds"]
+    assert unphotographed not in shown
 
 
 def test_in_round_ranks_follow_ranker_scores_and_weekly_sales(rounds):
@@ -647,22 +759,47 @@ def read_site_modules():
 
 
 @pytest.fixture(scope="module")
-def published_rounds():
-    return json.loads((SITE_DIR / "game_data.json").read_text(encoding="utf-8"))["rounds"]
+def published_game():
+    return json.loads((SITE_DIR / "game_data.json").read_text(encoding="utf-8"))
 
 
-def test_warm_up_pieces_are_photographed_and_never_a_choice_in_a_real_round(published_rounds):
-    script = read_site_modules()
-    warm_up = set(re.findall(r'\{ id: "(\d{10})"', script))
-    manifest = SITE_DIR / "images" / MANIFEST_FILE
-    photographed = set(json.loads(manifest.read_text("utf-8"))) if manifest.is_file() else warm_up
-    history = {item["article_id"] for r in published_rounds for item in r["history"]}
-    choices = {card["article_id"] for r in published_rounds for card in r["candidates"]}
+@pytest.fixture(scope="module")
+def published_rounds(published_game):
+    return published_game["rounds"]
 
+
+def photographed(*tier):
+    """Article ids in the photo manifest of docs/images, or of its ``tier`` subfolder."""
+    return set(json.loads(SITE_DIR.joinpath("images", *tier, MANIFEST_FILE).read_text("utf-8")))
+
+
+def test_warm_up_pieces_are_photographed_and_never_a_choice_in_a_real_round(published_game):
+    warm_up = set(re.findall(r'\{ id: "(\d{10})"', read_site_modules()))
+    extra = {article["article_id"] for article in published_game["extra_articles"]}
+    choices = {card["article_id"] for r in published_game["rounds"] for card in r["candidates"]}
+
+    assert warm_up == set(DEMO_ARTICLE_IDS)
     assert len(warm_up) == 6
-    assert warm_up <= photographed
-    assert warm_up <= history
+    assert warm_up <= extra
+    assert warm_up <= photographed()
+    assert warm_up <= photographed(HD_SUBDIR)
     assert warm_up.isdisjoint(choices)
+
+
+def test_every_model_example_piece_is_exported_with_the_rounds(published_game):
+    examples = set(re.findall(r'example: "(\d{10})"', read_site_modules()))
+    extra = {article["article_id"] for article in published_game["extra_articles"]}
+
+    assert examples == set(SOURCE_EXAMPLE_IDS)
+    assert len(examples) == 4
+    assert examples <= extra
+    assert {frozenset(article) for article in published_game["extra_articles"]} == {
+        frozenset(ARTICLE_KEYS)
+    }
+
+
+# Product types and departments a first-time player should not meet on the opening shopper.
+INTIMATE = re.compile(r"underwear|lingerie|\bbra\b|bikini|swim|nightwear|pyjama", re.IGNORECASE)
 
 
 def test_new_players_open_on_a_shopper_whose_history_gives_the_answer_away(published_rounds):
@@ -676,11 +813,32 @@ def test_new_players_open_on_a_shopper_whose_history_gives_the_answer_away(publi
         for item in opener["history"]
         if item["product_type_name"] == bought["product_type_name"]
     ]
+    same_style = [
+        item for item in opener["history"] if item["article_id"][:7] == bought["article_id"][:7]
+    ]
+    intimate = [
+        article["article_id"]
+        for article in [*opener["history"], *opener["candidates"]]
+        if INTIMATE.search(f"{article['product_type_name']} {article['department_name']}")
+    ]
 
-    assert opening_id == 27
-    assert opener["shopper"]["label"] == "Shopper #127"
+    assert opening_id == 40
+    assert opener["shopper"]["label"] == "Shopper #140"
     assert bought["xgb_rank_in_round"] == 1
+    assert bought["signals"]["ci_buy_cnt"] == 0
+    assert bought["signals"]["ci_same_product_code_cnt"] > 0
     assert len(same_type) >= 2
+    assert same_style
+    assert intimate == []
+
+
+def test_every_published_history_has_room_for_the_shoppers_whole_past(published_rounds):
+    assert MAX_HISTORY_ITEMS == HISTORY_SHOWN == 6
+    assert {len(r["history"]) for r in published_rounds} <= {4, 5, 6}
+
+
+def test_no_published_card_claims_a_past_order_the_history_does_not_show(published_rounds):
+    assert claims_of_unseen_orders(published_rounds) == []
 
 
 def test_no_published_round_shows_two_look_alike_cards(published_rounds):
@@ -698,15 +856,15 @@ def test_every_published_card_lists_its_strongest_nonzero_shap_contributions(pub
     assert shap == [sorted_by_magnitude(entries) for entries in shap]
 
 
-def test_every_published_article_has_a_standard_and_an_hd_photo(published_rounds):
-    exported = {
-        item["article_id"] for r in published_rounds for item in [*r["history"], *r["candidates"]]
+def test_every_published_article_has_a_standard_and_an_hd_photo(published_game):
+    exported = {article["article_id"] for article in published_game["extra_articles"]} | {
+        item["article_id"]
+        for r in published_game["rounds"]
+        for item in [*r["history"], *r["candidates"]]
     }
-    standard = json.loads((SITE_DIR / "images" / MANIFEST_FILE).read_text("utf-8"))
-    hd = json.loads((SITE_DIR / "images" / HD_SUBDIR / MANIFEST_FILE).read_text("utf-8"))
 
-    assert exported - set(standard) == set()
-    assert exported - set(hd) == set()
+    assert exported - photographed() == set()
+    assert exported - photographed(HD_SUBDIR) == set()
 
 
 NODE = shutil.which("node")
@@ -945,6 +1103,26 @@ def test_export_game_images_resizes_to_webp_and_writes_manifest(tmp_path):
     assert json.loads((out_dir / HD_SUBDIR / MANIFEST_FILE).read_text(encoding="utf-8")) == [
         "0160442007"
     ]
+
+
+def test_photos_are_collected_for_the_extra_articles_as_well_as_the_rounds(tmp_path):
+    game_json = tmp_path / "game_data.json"
+    game_json.write_text(
+        json.dumps(
+            {
+                "extra_articles": [{"article_id": "0615307003"}],
+                "rounds": [
+                    {
+                        "history": [{"article_id": "0160442007"}],
+                        "candidates": [{"article_id": "0999999999"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert collect_article_ids(game_json) == ["0160442007", "0615307003", "0999999999"]
 
 
 def test_product_photo_manifest_and_webp_are_served_when_present(site_client):

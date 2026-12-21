@@ -40,20 +40,14 @@ jobs:
   browser-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      options: --ipc=host
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: tests/browser/package-lock.json
-
-      - name: Install Playwright
+      - name: Install Playwright client
         run: npm ci --prefix tests/browser
-
-      - name: Install Chromium, Firefox and WebKit
-        run: npx --prefix tests/browser playwright install --with-deps chromium firefox webkit
 
       - name: Smoke-test the site in every browser
         run: npm --prefix tests/browser run test:all

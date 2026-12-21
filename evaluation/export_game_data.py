@@ -1,13 +1,19 @@
 """Export held-out test-week shoppers as rounds of the "Next Week's Bag" guessing game.
 
-A round shows one anonymized shopper who bought during the test week, their newest distinct
-purchases before it, and four candidates from their blended candidate pool: one they bought
+A round shows one anonymized shopper who bought during the test week, every distinct purchase
+they made before it, and four candidates from their blended candidate pool: one they bought
 during the test week and three they did not, no two of which look like the same garment (the
 same name, or the same style, in the same colour). Every candidate carries the frozen ranker's
 real score, its rank among all of the shopper's candidates and among the four, its 7-day
 popularity rank, the signals the ranker saw and the exact TreeSHAP contributions of the
 features that moved its score most, so the site can reveal what the two-stage model and the
 popularity baseline would have picked, and why.
+
+The ranker's history signals (``ci_buy_cnt``, ``ci_same_product_code_cnt``, ...) count every
+past purchase, while the history a round shows is the newest window of them, so only shoppers
+whose whole past fits in that window are dealt: a card never claims an order the player cannot
+see. ``extra_articles`` holds the pieces the site shows outside the rounds
+(``EXTRA_ARTICLE_IDS``), and no Quick Demo piece is ever dealt as one of a round's four.
 
 Rounds are stratified over real outcomes (``CURATION_SHARES``): the ranker puts the purchase
 first and the shopper never bought it before, the ranker puts a repeat purchase first, or the
@@ -32,6 +38,7 @@ import random
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +46,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import xgboost as xgb
 
-from common.config import AGE_BUCKET_EDGES, TEST_WINDOW, DataPaths
+from common.config import AGE_BUCKET_EDGES, TEST_WINDOW, DataPaths, snapshot_as_of
 from common.mapping import PADDING_ITEM_IDX
 from evaluation.baselines import load_ground_truth, load_popular_items, load_user_histories
 from ranking.features import RankerSplit, load_ranker_split
@@ -55,8 +62,9 @@ TEST_SPLIT = "test"
 N_CHOICES = 4
 N_DISTRACTORS = N_CHOICES - 1
 MIN_HISTORY_ITEMS = 4
-MAX_HISTORY_ITEMS = 8
 HISTORY_SHOWN = 6
+# A shopper's whole past must fit in the history a round shows.
+MAX_HISTORY_ITEMS = HISTORY_SHOWN
 FIRST_SHOPPER_NUMBER = 101
 DEFAULT_N_ROUNDS = 50
 DEFAULT_SEED = 42
@@ -91,6 +99,23 @@ COUNT_SIGNALS: tuple[str, ...] = (
     "ci_same_product_type_cnt",
     "ci_same_colour_group_cnt",
 )
+# The site's Quick Demo (``DEMO`` in docs/js/state.js): an invented shopper built from these
+# pieces, so none of them is ever one of a real round's four and the demo gives nothing away.
+DEMO_ARTICLE_IDS: tuple[str, ...] = (
+    "0615307003",
+    "0826776001",
+    "0663851001",
+    "0667411001",
+    "0623275006",
+    "0681264008",
+)
+# The model page's example piece of each candidate source (``SOURCES`` in docs/js/state.js).
+SOURCE_EXAMPLE_IDS: tuple[str, ...] = ("0706016003", "0751471038", "0863646003", "0896169005")
+EXTRA_ARTICLE_IDS: tuple[str, ...] = (*DEMO_ARTICLE_IDS, *SOURCE_EXAMPLE_IDS)
+# Catalogue articles the H&M image archive has no photo of, as ``export_game_images`` reports
+# them missing. None is dealt, and no shopper who bought one is, so every piece a round shows
+# has a photo.
+UNPHOTOGRAPHED_ARTICLE_IDS: frozenset[str] = frozenset({"0610776002"})
 AI_DISCOVERY = "ai_discovery"
 AI_REPEAT = "ai_repeat"
 HARD = "hard"
@@ -354,26 +379,59 @@ class GameExporter:
         article = self.articles.get(self.article_ids.get(item_idx, ""))
         return article is not None and bool(article["prod_name"])
 
+    def is_photographed(self, item_idx: int) -> bool:
+        return self.article_ids.get(item_idx, "") not in UNPHOTOGRAPHED_ARTICLE_IDS
+
     def shown_history(self, customer_idx: int) -> list[int]:
         distinct = dict.fromkeys(
             int(item) for item in self.histories.get(customer_idx, ()) if item != PADDING_ITEM_IDX
         )
         return list(distinct)[:HISTORY_SHOWN]
 
+    def past_items(self, customers: Iterable[int]) -> dict[int, set[int]]:
+        """``customer_idx -> distinct items`` bought before the test week, from the same
+        purchases the ranker's ``ci_`` history signals count."""
+        wanted = sorted(set(customers))
+        if not wanted:
+            return {}
+        table = pq.read_table(
+            self.paths.interactions,
+            columns=["customer_idx", "item_idx"],
+            filters=[
+                ("customer_idx", "in", wanted),
+                ("t_dat", "<", date.fromisoformat(snapshot_as_of(TEST_SPLIT))),
+            ],
+        )
+        past: dict[int, set[int]] = {}
+        for customer, item in zip(
+            table.column("customer_idx").to_pylist(),
+            table.column("item_idx").to_pylist(),
+            strict=True,
+        ):
+            past.setdefault(customer, set()).add(item)
+        return past
+
     def eligible_customers(self) -> list[int]:
-        """Test-week buyers with a scored pool, ``MIN_HISTORY_ITEMS``..``MAX_HISTORY_ITEMS``
-        distinct past items and a name for every history item shown."""
-        eligible = []
+        """Test-week buyers with a scored pool and ``MIN_HISTORY_ITEMS``..``MAX_HISTORY_ITEMS``
+        distinct past items, every one of them in the history shown and named.
+
+        The shown history reaches back only ``common.config.SHOPPING_DAYS_LOOKBACK`` shopping
+        days, so a shopper with an older purchase is passed over: one of their cards could
+        claim an order or a style the player never sees."""
+        shown: dict[int, list[int]] = {}
         for customer in sorted(self.ground_truth):
             if customer not in self.pools.bounds:
                 continue
-            history = self.histories.get(customer, ())
-            n_distinct = len({item for item in history if item != PADDING_ITEM_IDX})
-            if not MIN_HISTORY_ITEMS <= n_distinct <= MAX_HISTORY_ITEMS:
-                continue
-            if all(self.is_named(item) for item in self.shown_history(customer)):
-                eligible.append(customer)
-        return eligible
+            history = self.shown_history(customer)
+            if len(history) >= MIN_HISTORY_ITEMS and all(map(self.is_named, history)):
+                shown[customer] = history
+        past = self.past_items(shown)
+        return [
+            customer
+            for customer, history in shown.items()
+            if MIN_HISTORY_ITEMS <= len(past.get(customer, ())) <= MAX_HISTORY_ITEMS
+            and past[customer] == set(history)
+        ]
 
     def has_source(self, row: int, source: str) -> bool:
         return self.pools.signal(SOURCE_FLAGS[source], row) > 0
@@ -382,16 +440,32 @@ class GameExporter:
         article_id = self.article_ids[int(self.pools.split.item_idx[row])]
         return twin_keys(article_id, self.articles[article_id])
 
+    def is_dealable(self, row: int) -> bool:
+        """Whether the candidate at ``row`` may be one of a round's four: named, photographed
+        and not one of the Quick Demo's pieces."""
+        item_idx = int(self.pools.split.item_idx[row])
+        return (
+            self.is_named(item_idx)
+            and self.is_photographed(item_idx)
+            and self.article_ids[item_idx] not in DEMO_ARTICLE_IDS
+        )
+
     def draft_round(self, customer_idx: int) -> RoundDraft | None:
-        """The shopper's best-ranked named purchase and three named distractors that look
-        unlike it and each other, or ``None`` without a named purchase in the pool or three
-        named non-purchased candidates."""
+        """The shopper's best-ranked dealable purchase and three dealable distractors that look
+        unlike it and each other, or ``None`` when a piece of their history has no photo, or
+        without a dealable purchase in the pool or three dealable non-purchased candidates.
+
+        Photos are checked here rather than in ``eligible_customers``, so finding one more
+        unphotographed article changes only the rounds that show it, not the seeded order of
+        every shopper."""
+        if not all(map(self.is_photographed, self.shown_history(customer_idx))):
+            return None
         start, end = self.pools.bounds[customer_idx]
         rows = sorted(range(start, end), key=lambda row: self.pools.ranks[row])
         split = self.pools.split
-        named = [row for row in rows if self.is_named(int(split.item_idx[row]))]
-        purchased = [row for row in named if split.y[row] > 0]
-        negatives = [row for row in named if split.y[row] == 0]
+        dealable = [row for row in rows if self.is_dealable(row)]
+        purchased = [row for row in dealable if split.y[row] > 0]
+        negatives = [row for row in dealable if split.y[row] == 0]
         if not purchased or len(negatives) < N_DISTRACTORS:
             return None
         purchased_row = purchased[0]
@@ -441,7 +515,9 @@ class GameExporter:
             ["cust_cnt_28d", "cust_cnt_365d", "cust_days_since_last", "cust_online_share"],
         )
         ages = _rows_by_key(self.paths.users, "customer_idx", customers, ["age_bucket"])
+        extra_items = self.extra_items()
         shown_items = {item for customer in customers for item in self.shown_history(customer)}
+        shown_items |= set(extra_items)
         shown_items |= {
             int(self.pools.split.item_idx[row])
             for draft in drafts
@@ -489,8 +565,19 @@ class GameExporter:
                 },
             },
             "benchmarks": dict(benchmarks) if benchmarks is not None else None,
+            "extra_articles": [self._article_json(item, prices) for item in extra_items],
             "rounds": rounds,
         }
+
+    def extra_items(self) -> list[int]:
+        """``item_idx`` of each ``EXTRA_ARTICLE_IDS`` article in the catalogue, in that
+        order."""
+        items = {article_id: item for item, article_id in self.article_ids.items()}
+        return [
+            items[article_id]
+            for article_id in EXTRA_ARTICLE_IDS
+            if article_id in items and article_id in self.articles
+        ]
 
     def _article_json(self, item_idx: int, prices: Mapping[int, float | None]) -> dict[str, Any]:
         article_id = self.article_ids[item_idx]

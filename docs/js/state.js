@@ -4,20 +4,21 @@
 import { dailyIds, localDate } from "./daily.js";
 
 const DEAL_SIZE = 8;
-const PROGRESS_KEY = "nwb-progress-v1";
+const PROGRESS_KEY = "nwb-progress-v2";
 const ONBOARD_KEY = "nwb-onboarded-v3";
 const MODE_KEY = "nwb-mode-v1";
-const DEAL_KEYS = { free: "nwb-deal-free-v1", daily: "nwb-deal-daily-v1" };
+const DEAL_KEYS = { free: "nwb-deal-free-v2", daily: "nwb-deal-daily-v2" };
 
 export const MODES = [
   { key: "free", label: "Free play" },
   { key: "daily", label: "Daily 8" },
 ];
 
-export const OPENING_ROUND_ID = 27;
+export const OPENING_ROUND_ID = 40;
 
-// An invented shopper built from real photographs. None of these pieces is ever one of the four
-// in a real round, so the demo gives nothing away.
+// An invented shopper built from real photographs. The exporter sends these pieces in
+// extra_articles and never deals one in a real round (DEMO_ARTICLE_IDS in
+// evaluation/export_game_data.py), so the demo gives nothing away.
 export const DEMO = {
   history: [
     { id: "0615307003", title: "Tartan shirt", note: "Men's" },

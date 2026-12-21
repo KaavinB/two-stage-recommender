@@ -1,9 +1,10 @@
 """Fetch and optimize H&M product photos for the articles used in ``docs/game_data.json``.
 
-Downloads only the distinct articles referenced by the game deck (about 330 photos instead of
-the full 31 GB catalogue archive), resizes each to a lightweight WebP thumbnail in
-``docs/images/<article_id>.webp``, and writes ``docs/images/manifest.json`` listing the
-article ids that have a photo so the browser never issues a 404 for missing catalogue photos.
+Downloads only the distinct articles referenced by the game deck's rounds and extra articles
+(about 350 photos instead of the full 31 GB catalogue archive), resizes each to a lightweight
+WebP thumbnail in ``docs/images/<article_id>.webp``, and writes ``docs/images/manifest.json``
+listing the article ids that have a photo so the browser never issues a 404 for missing
+catalogue photos.
 
 Run: ``python -m evaluation.export_game_images --game-json docs/game_data.json
 --output-dir docs/images``.
@@ -38,15 +39,18 @@ logger = logging.getLogger(__name__)
 
 
 def collect_article_ids(game_json: Path) -> list[str]:
-    """Sorted distinct article ids appearing in any round's history or candidates."""
+    """Sorted distinct article ids appearing in any round's history or candidates, or among
+    the ``extra_articles`` the site shows outside the rounds."""
     payload = json.loads(game_json.read_text(encoding="utf-8"))
-    ids = {
-        str(item["article_id"])
-        for round_data in payload.get("rounds", [])
-        for item in (*round_data.get("history", []), *round_data.get("candidates", []))
-        if item.get("article_id")
-    }
-    return sorted(ids)
+    articles = [
+        *payload.get("extra_articles", []),
+        *(
+            item
+            for round_data in payload.get("rounds", [])
+            for item in (*round_data.get("history", []), *round_data.get("candidates", []))
+        ),
+    ]
+    return sorted({str(item["article_id"]) for item in articles if item.get("article_id")})
 
 
 def convert_image_to_webp(

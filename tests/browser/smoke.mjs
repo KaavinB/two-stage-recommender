@@ -59,8 +59,14 @@ const WHY_VIEWPORTS = [
 const SMALLEST_PHONE = { width: 320, height: 568 };
 
 const ONBOARDED = { name: "nwb-onboarded-v3", value: "1" };
-const OPENING_SHOPPER = "Shopper 127";
-const OPENING_ROUND = GAME.rounds.find((round) => round.round_id === 27);
+const OPENING_SHOPPER = "Shopper 140";
+const OPENING_ROUND = GAME.rounds.find((round) => round.round_id === 40);
+// The opening shopper's purchase is also the AI's pick, so picking any other piece misses and
+// leaves the remaining two losing.
+const OPENING_BOUGHT = OPENING_ROUND.candidates.findIndex((card) => card.is_purchased);
+const OPENING_MISS = OPENING_BOUGHT === 0 ? 1 : 0;
+const PIECES = [0, 1, 2, 3];
+const OPENING_LOSERS = PIECES.filter((i) => i !== OPENING_BOUGHT && i !== OPENING_MISS);
 const DEAL_SIZE = 8;
 const COPY_FAILED = "Could not copy automatically. Copy the text below.";
 // A press this soon after the last tag lands is taken as aimed at the reveal and ignored.
@@ -518,18 +524,17 @@ async function threeBeatReveal(t, run) {
   t.equal(await shopper(page), OPENING_SHOPPER, "a returning player starts on the opening shopper");
   t.equal(await isDemoOpen(page), false, "a returning player meets no demo");
 
-  // Shopper 127 bought piece 2, which is also the AI's pick, so picking piece 1 leaves 3 and 4 losing.
-  await watchReveal(page, "#stage .wall", [2, 3]);
-  await page.click('#stage .product[data-index="0"] .card-pick');
+  await watchReveal(page, "#stage .wall", OPENING_LOSERS);
+  await page.click(`#stage .product[data-index="${OPENING_MISS}"] .card-pick`);
   await page.waitForSelector('[data-action="next"]');
   await settled(page);
   const beats = await page.evaluate(() => window.__beats);
   t.deepEqual(
     beats.map(({ tag, index }) => [tag, index]),
     [
-      ["Your pick", 0],
-      ["AI pick", 1],
-      ["Bought", 1],
+      ["Your pick", OPENING_MISS],
+      ["AI pick", OPENING_BOUGHT],
+      ["Bought", OPENING_BOUGHT],
     ],
     "a round tags your pick, then the AI's, then the purchase",
   );
@@ -547,16 +552,15 @@ async function threeBeatReveal(t, run) {
     await page.$$eval("#stage .product", (products) =>
       products.map((product) => [Number(product.dataset.index), getComputedStyle(product.querySelector(".photo > :is(img, svg)")).opacity]).sort(([a], [b]) => a - b),
     ),
-    [
-      [0, "0.85"],
-      [1, "1"],
-      [2, "0.3"],
-      [3, "0.3"],
-    ],
+    PIECES.map((i) => [i, i === OPENING_BOUGHT ? "1" : i === OPENING_MISS ? "0.85" : "0.3"]),
     "once settled the losing photos fade and the pick stays near full",
   );
-  t.deepEqual(await wallTags(page), [["Your pick"], ["AI pick", "Bought"], [], []], "the AI's pick carries both of its tags");
-  t.deepEqual(await tagsFit(page, 1), { count: 2, inside: true, apart: true }, "two tags on one card sit inside it without overlapping");
+  t.deepEqual(
+    await wallTags(page),
+    PIECES.map((i) => (i === OPENING_BOUGHT ? ["AI pick", "Bought"] : i === OPENING_MISS ? ["Your pick"] : [])),
+    "the AI's pick carries both of its tags",
+  );
+  t.deepEqual(await tagsFit(page, OPENING_BOUGHT), { count: 2, inside: true, apart: true }, "two tags on one card sit inside it without overlapping");
   t.deepEqual(await score(page), { Shopper: "1 of 8", You: "0", AI: "1" }, "the score counts the AI's hit");
   t.equal(await bagCount(page), "1", "the bag counts the answered shopper");
   t.equal(await page.getAttribute("#bag-button", "aria-label"), "Your bag, 1 piece", "the bag button names its count");
@@ -591,9 +595,13 @@ async function threeBeatReveal(t, run) {
   const calm = await openPage(run, { onboarded: true, reducedMotion: "reduce" });
   const counts = () => calm.evaluate(() => ({ timers: window.__smoke.timers, animations: window.__smoke.animations.length }));
   const before = await counts();
-  await calm.click('#stage .product[data-index="1"] .card-pick');
+  await calm.click(`#stage .product[data-index="${OPENING_BOUGHT}"] .card-pick`);
   const after = await counts();
-  t.deepEqual(await wallTags(calm), [[], ["Your pick", "AI pick", "Bought"], [], []], "with reduced motion every tag lands with the pick");
+  t.deepEqual(
+    await wallTags(calm),
+    PIECES.map((i) => (i === OPENING_BOUGHT ? ["Your pick", "AI pick", "Bought"] : [])),
+    "with reduced motion every tag lands with the pick",
+  );
   t.equal(after.timers - before.timers, 0, "with reduced motion the reveal sets no timer");
   t.equal(after.animations - before.animations, 0, "with reduced motion nothing animates");
   t.equal(await calm.evaluate(() => document.getAnimations().length), 0, "with reduced motion no transition runs");
@@ -601,7 +609,7 @@ async function threeBeatReveal(t, run) {
   t.deepEqual(await score(calm), { Shopper: "1 of 8", You: "1", AI: "1" }, "with reduced motion the score updates at once");
   for (const viewport of [DESKTOP, SMALLEST_PHONE]) {
     await calm.setViewportSize(viewport);
-    t.deepEqual(await tagsFit(calm, 1), { count: 3, inside: true, apart: true }, `three tags on one card fit at ${size(viewport)}`);
+    t.deepEqual(await tagsFit(calm, OPENING_BOUGHT), { count: 3, inside: true, apart: true }, `three tags on one card fit at ${size(viewport)}`);
   }
 }
 
@@ -776,7 +784,7 @@ function refuseClipboard() {
 
 async function dailyAndReload(t, run) {
   const page = await openPage(run, { onboarded: true });
-  await page.keyboard.press("2");
+  await page.keyboard.press(String(OPENING_BOUGHT + 1));
   await page.waitForSelector('[data-action="next"]');
   await settled(page);
   await afterLanding(page);
@@ -1055,7 +1063,9 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  const inGame = new Set(GAME.rounds.flatMap((round) => [...round.history, ...round.candidates].map(({ article_id }) => article_id)));
+  const inGame = new Set(
+    [...GAME.extra_articles, ...GAME.rounds.flatMap((round) => [...round.history, ...round.candidates])].map(({ article_id }) => article_id),
+  );
   for (const { detail } of CATALOGUE) {
     assert.ok(!inGame.has(detail.article_id) && !PHOTOS.has(detail.article_id), `mock piece ${detail.article_id} must be outside the game`);
   }

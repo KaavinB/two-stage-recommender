@@ -798,9 +798,9 @@ async function load() {
     return;
   }
   state.rounds = (state.data.rounds || []).filter((round) => round.candidates.length === 4 && boughtCard(round));
-  state.rounds.forEach((round) => {
-    [...round.history, ...round.candidates].forEach((article) => state.articles.set(article.article_id, article));
-  });
+  // The demo's pieces and The model's examples come with the rounds but are not dealt in them.
+  const articles = [...(state.data.extra_articles || []), ...state.rounds.flatMap((round) => [...round.history, ...round.candidates])];
+  articles.forEach((article) => state.articles.set(article.article_id, article));
   indexRounds();
   renderResults();
   renderShopperNotes();
