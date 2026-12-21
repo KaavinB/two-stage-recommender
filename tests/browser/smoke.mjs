@@ -662,24 +662,30 @@ async function seeWhy(t, run) {
     await page.setViewportSize(viewport);
     await settled(page);
     const overflow = await page.evaluate(() => {
-      const width = Math.min(document.documentElement.clientWidth, document.body.clientWidth);
-      const spills = (element) => {
-        const box = element.getBoundingClientRect();
-        return element.scrollWidth > element.clientWidth || box.left < 0 || box.right > width;
-      };
-      // Classic scrollbars under html { scrollbar-gutter: stable } can leave documentElement
-      // scrollWidth narrower than clientWidth on Linux Chromium; probe real horizontal scroll too.
-      const x0 = window.scrollX;
-      window.scrollTo(1, window.scrollY);
-      const scrolledX = window.scrollX;
-      window.scrollTo(x0, window.scrollY);
+      const root = document.documentElement;
+      // Headless Chromium hides its scrollbars yet still reserves the gutter that html's
+      // scrollbar-gutter: stable asks for (15px on Linux), so root.clientWidth can be wider than
+      // the page is laid out; body.clientWidth is the laid-out width.
+      const width = Math.min(root.clientWidth, document.body.clientWidth);
+      const parts = document.querySelectorAll("#stage .drivers li, #stage .driver-name, #stage .driver-value");
       return {
-        page: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth, scrolledX),
-        rows: Array.from(document.querySelectorAll("#stage .drivers li, #stage .driver-name, #stage .driver-value")).filter(spills).length,
+        page: { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth, bodyClientWidth: document.body.clientWidth, width },
+        spills: Array.from(parts, (element) => {
+          const box = element.getBoundingClientRect();
+          return {
+            card: Number(element.closest(".product").dataset.index),
+            row: element.closest("li").querySelector(".driver-name").textContent,
+            part: element.localName === "li" ? "row" : element.className,
+            scrollWidth: element.scrollWidth,
+            clientWidth: element.clientWidth,
+            left: box.left,
+            right: box.right,
+          };
+        }).filter(({ scrollWidth, clientWidth, left, right }) => scrollWidth > clientWidth || left < 0 || right > width),
       };
     });
-    t.equal(overflow.page, 0, `the page does not scroll sideways at ${size(viewport)}`);
-    t.equal(overflow.rows, 0, `no driver row spills at ${size(viewport)}`);
+    t.equal(overflow.page.scrollWidth, overflow.page.width, `the page does not scroll sideways at ${size(viewport)}: ${JSON.stringify(overflow.page)}`);
+    t.deepEqual(overflow.spills, [], `no driver row spills at ${size(viewport)}`);
     const misdrawn = (await driverRows(page)).filter(({ card, place, up, centre, half, fill }) => {
       const length = (half * Math.abs(contributions[card][place].value)) / largest;
       const start = up ? fill.left : fill.right;

@@ -951,19 +951,24 @@ button.past:hover .past-title {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.metrics dd > .drivers {
-  display: grid;
-  margin: 2px 0 0;
+.metrics dd:has(> .drivers) {
   container-type: inline-size;
 }
 
-.drivers li {
+.metrics dd > .drivers {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 8px;
-  padding: 2px 0;
+  margin: 2px 0 0;
   font-size: 12px;
   line-height: 16px;
+}
+
+.drivers li {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  padding: 2px 0;
 }
 
 .driver-value {
@@ -986,8 +991,8 @@ button.past:hover .past-title {
 }
 
 @container (min-width: 233px) {
-  .drivers li {
-    grid-template-columns: 11em minmax(0, 1fr) 2.75em;
+  .metrics dd > .drivers {
+    grid-template-columns: 11em minmax(0, 1fr) auto;
     column-gap: 6px;
   }
 
@@ -1200,7 +1205,7 @@ button.past:hover .past-title {
 .drawer {
   position: fixed;
   inset: 0 0 0 auto;
-  width: min(440px, 100vw);
+  width: min(440px, 100%);
   max-width: none;
   height: 100dvh;
   max-height: none;
@@ -1215,7 +1220,7 @@ button.past:hover .past-title {
 }
 
 .drawer-wide {
-  width: min(540px, 100vw);
+  width: min(540px, 100%);
 }
 
 .drawer[open] {
@@ -1501,7 +1506,7 @@ button.past:hover .past-title {
   position: fixed;
   inset: var(--demo-top) 0 0;
   grid-template-columns: minmax(0, 1fr) calc(var(--demo-side) + var(--demo-pad));
-  width: min(880px, calc(100vw - 48px));
+  width: min(880px, calc(100% - 48px));
   max-width: none;
   max-height: var(--demo-height);
   margin: auto;
@@ -2465,7 +2470,7 @@ thead th {
     --demo-rest: 506px;
     --demo-shot: 1fr;
     grid-template-columns: minmax(0, 1fr);
-    width: min(440px, calc(100vw - 2 * var(--demo-margin)));
+    width: min(440px, calc(100% - 2 * var(--demo-margin)));
   }
 
   .demo-head {
