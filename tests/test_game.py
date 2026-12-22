@@ -867,6 +867,13 @@ def test_every_published_article_has_a_standard_and_an_hd_photo(published_game):
     assert exported - photographed(HD_SUBDIR) == set()
 
 
+@pytest.mark.parametrize("tier", [(), (HD_SUBDIR,)], ids=["standard", "hd"])
+def test_photo_files_on_disk_are_exactly_the_ones_in_the_manifest(tier):
+    photos = {path.stem for path in SITE_DIR.joinpath("images", *tier).glob("*.webp")}
+
+    assert photos == photographed(*tier)
+
+
 NODE = shutil.which("node")
 
 
