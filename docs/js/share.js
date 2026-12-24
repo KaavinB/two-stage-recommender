@@ -6,8 +6,10 @@ const HIT = "\u25A0";
 const MISS = "\u25A1";
 const LABEL_WIDTH = 5;
 
-// One square per shopper in the order they were dealt, filled where the pick was right.
+// One square per shopper in the order they were dealt, filled where the pick was right. A Daily 8
+// links straight to the Daily 8, so whoever opens it plays the same eight shoppers.
 export function resultText(results, { date = null, url }) {
+  const base = url.split("#")[0];
   const total = results.length;
   const score = (hits) => `${hits}/${total}`;
   const row = (label, key) => {
@@ -20,7 +22,7 @@ export function resultText(results, { date = null, url }) {
     row("You", "you"),
     row("AI", "recommender"),
     `${"Best sellers".padEnd(LABEL_WIDTH + total + 2)}${score(popular)}`,
-    url,
+    date ? `${base}#daily` : base,
   ].join("\n");
 }
 

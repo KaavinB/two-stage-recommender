@@ -764,7 +764,7 @@ function expectResultText(t, text, rounds, scores, when) {
   t.equal(lines[2], `AI   ${squares("ai")}  ${hits("ai")}/8`, `${when}: the AI's row marks each shopper it got`);
   t.match(lines[3], new RegExp(`^Best sellers +${scores["Best sellers"].replace(" of ", "/")}$`), `${when}: the result gives the best sellers' score`);
   t.equal(new Set(lines.slice(1, 4).map((line) => line.length)).size, 1, `${when}: the scores line up`);
-  t.equal(lines[4], SITE_URL, `${when}: the result links the game`);
+  t.equal(lines[4], `${SITE_URL}#daily`, `${when}: the result links straight to the Daily 8`);
 }
 
 function spyOnClipboard() {
@@ -793,8 +793,11 @@ async function dailyAndReload(t, run) {
   const freeScore = await score(page);
   t.deepEqual(freeScore, { Shopper: "2 of 8", You: "1", AI: "1" }, "Free play moves on with the first answer scored");
 
+  const hash = (target) => target.evaluate(() => window.location.hash);
+  t.equal(await hash(page), "#play", "Free play shows as #play");
   await page.getByRole("radio", { name: "Daily 8" }).check();
   const dailyShopper = await shopper(page);
+  t.equal(await hash(page), "#daily", "switching to Daily 8 sets #daily");
   t.deepEqual(await score(page), { Shopper: "1 of 8", You: "0", AI: "0" }, "Daily 8 starts its own deal");
   t.equal(await bagCount(page), "0", "Daily 8 keeps its own bag");
 
@@ -832,12 +835,17 @@ async function dailyAndReload(t, run) {
 
   await page.getByRole("radio", { name: "Free play" }).check();
   t.equal(await shopper(page), freeShopper, "switching back to Free play returns to its shopper");
+  t.equal(await hash(page), "#play", "switching back to Free play sets #play");
   t.deepEqual(await score(page), freeScore, "Free play keeps its score across a switch and a reload");
   t.equal(await bagCount(page), "1", "Free play keeps its bag");
   t.deepEqual(await wallTags(page), [[], [], [], []], "Free play's open shopper is still unanswered");
   await page.getByRole("radio", { name: "Daily 8" }).check();
   t.equal(await shopper(page), dailyShopper, "switching to Daily 8 again returns to its shopper");
   t.deepEqual(await wallTags(page), answered.tags, "Daily 8's answered shopper comes back settled");
+  await page.click("#tab-model");
+  t.equal(await hash(page), "#model", "The model shows as #model");
+  await page.click("#tab-play");
+  t.equal(await hash(page), "#daily", "coming back to Play in Daily 8 restores #daily");
 
   const copier = await openPage(run, {
     onboarded: true,
@@ -861,6 +869,55 @@ async function dailyAndReload(t, run) {
   const copied = await copier.evaluate(() => window.__copied);
   t.equal(copied.length, 1, "Copy result writes to the clipboard once");
   expectResultText(t, copied[0], dealt, scores, "copied");
+
+  // The copied link opens in a fresh load, on a player whose last mode was Free play mid-deal.
+  const link = new URL(copied[0].split("\n").at(-1));
+  await page.getByRole("radio", { name: "Free play" }).check();
+  await page.goto("about:blank");
+  await page.goto(`${run.origin}/${link.hash}`);
+  await page.waitForSelector("#rail .shopper", { state: "attached" });
+  await settled(page);
+  t.equal(await shopper(page), dailyShopper, "the copied link opens on today's Daily 8");
+  t.ok(await page.isChecked('input[name="mode"][value="daily"]'), "the copied link checks Daily 8");
+  t.equal(await hash(page), "#daily", "the copied link keeps #daily");
+  t.equal(await isDemoOpen(page), false, "the copied link opens no demo for a returning player");
+  t.deepEqual(await wallTags(page), answered.tags, "the copied link restores today's answered shopper");
+  await page.getByRole("radio", { name: "Free play" }).check();
+  t.equal(await shopper(page), freeShopper, "Free play is still on its shopper after the copied link");
+  t.deepEqual(await score(page), freeScore, "Free play keeps its score after the copied link");
+  t.equal(await hash(page), "#play", "Free play after the copied link sets #play");
+
+  await page.click("#tab-model");
+  await page.evaluate(() => {
+    window.location.hash = "#daily";
+  });
+  await page.waitForSelector("#view-play", { state: "visible" });
+  t.equal(await shopper(page), dailyShopper, "changing the hash to #daily from The model opens the Daily 8");
+  t.ok(await page.isChecked('input[name="mode"][value="daily"]'), "changing the hash to #daily checks Daily 8");
+  t.equal(await page.getAttribute("#tab-play", "aria-selected"), "true", "changing the hash to #daily selects Play");
+
+  const firstVisit = await openPage(run, { path: "/#daily" });
+  await firstVisit.waitForSelector("#demo-dialog[open]");
+  await settled(firstVisit);
+  t.equal(await shopper(firstVisit), dailyShopper, "a first visit to #daily opens the demo over today's Daily 8");
+  t.ok(await firstVisit.isChecked('input[name="mode"][value="daily"]'), "a first visit to #daily checks Daily 8");
+  t.equal(await hash(firstVisit), "#daily", "a first visit to #daily keeps #daily");
+  t.equal(await firstVisit.evaluate(() => localStorage.length), 0, "a first visit to #daily saves nothing before the demo is done");
+  await firstVisit.reload();
+  await firstVisit.waitForSelector("#demo-dialog[open]");
+  await settled(firstVisit);
+  t.equal(await shopper(firstVisit), dailyShopper, "a reload mid-demo on #daily keeps today's Daily 8");
+  t.equal(await hash(firstVisit), "#daily", "a reload mid-demo keeps #daily");
+  t.equal(await firstVisit.evaluate(() => localStorage.length), 0, "a reload mid-demo on #daily still saves nothing");
+  await firstVisit.click("#demo-skip");
+  await firstVisit.waitForSelector("#demo-dialog", { state: "hidden" });
+  await settled(firstVisit);
+  t.equal(await shopper(firstVisit), dailyShopper, "skipping the demo uncovers today's Daily 8");
+  t.deepEqual(await score(firstVisit), { Shopper: "1 of 8", You: "0", AI: "0" }, "today's Daily 8 is ready to play");
+  t.equal(await hash(firstVisit), "#daily", "skipping the demo keeps #daily");
+  await firstVisit.getByRole("radio", { name: "Free play" }).check();
+  t.equal(await shopper(firstVisit), OPENING_SHOPPER, "Free play after a first visit to #daily starts on the opening shopper");
+  t.equal(await hash(firstVisit), "#play", "Free play after a first visit to #daily sets #play");
 
   const refused = await openPage(run, {
     onboarded: true,

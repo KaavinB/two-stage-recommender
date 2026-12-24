@@ -23,7 +23,7 @@ Each round shows a shopper's past purchases and four articles from their candida
 - `See why` lists each article's rank, candidate sources, sales in the previous week and matches in the shopper's history. Articles can be filtered by candidate source and sorted by ranker or best-seller rank, with FLIP animation on reorder.
 - `Score drivers` are exact TreeSHAP contributions from the XGBoost ranker. Each article shows up to four of its largest contributions as signed bars on a scale shared by the round. All 26 features have a plain-English label.
 - `Daily 8` seeds the deal from the calendar date, so everyone gets the same eight shoppers in the same order that day. Free play and Daily 8 each keep their own deal, answers and score in `localStorage` across reloads.
-- `Copy result` writes a text summary to the clipboard. If the browser refuses, the text is shown selected for manual copying.
+- `Copy result` writes a text summary to the clipboard, linking straight to `#daily` for a Daily 8 score. If the browser refuses, the text is shown selected for manual copying.
 
 **How rounds are selected** ([`evaluation/export_game_data.py`](evaluation/export_game_data.py))
 
@@ -216,8 +216,8 @@ By default the service loads both models from the bundle in `SERVING_BUNDLE_DIR`
 | `lint-and-test` | Ubuntu, Python 3.11, Java 17, CPU PyTorch | `ruff check`, `ruff format --check`, `pytest` |
 | `browser-tests` | `mcr.microsoft.com/playwright:v1.65.2-noble` | [`tests/browser/smoke.mjs`](tests/browser/smoke.mjs) in Chromium, Firefox and WebKit |
 
-- **pytest:** 370 tests on small checked-in CSV fixtures, with no GPU or Kaggle data. 140 of them cover the game exporter, the published site and the serving API. The rest cover metrics, the Spark pipeline, leakage, retrieval and ranking.
-- **Playwright:** five scenarios with 196 checks per engine: the Quick Demo, the three-step reveal, `See why` and `Score drivers`, Daily 8 with reloads and `Copy result`, and the API explorer against a mock API. Layout is checked at viewports from 320×568 to 1440×720. A scenario also fails on any console error, HTTP error or request to another host.
+- **pytest:** 372 tests on small checked-in CSV fixtures, with no GPU or Kaggle data. 142 of them cover the game exporter, the published site and the serving API. The rest cover metrics, the Spark pipeline, leakage, retrieval and ranking.
+- **Playwright:** five scenarios with 224 checks per engine: the Quick Demo, the three-step reveal, `See why` and `Score drivers`, Daily 8 with reloads and `Copy result`, and the API explorer against a mock API. Layout is checked at viewports from 320×568 to 1440×720. A scenario also fails on any console error, HTTP error or request to another host.
 
 ```bash
 make lint

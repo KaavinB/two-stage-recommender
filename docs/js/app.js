@@ -90,6 +90,12 @@ const OWN_ENTER = '[data-action], [data-open], [role="tab"], .past, a, summary';
 
 const listNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
+const viewHash = () => window.location.hash.toLowerCase();
+
+// A link to #daily opens on today's Daily 8, whichever mode was played last. It is read before
+// the tabs are wired, because selecting a tab rewrites the hash, and kept until the game loads.
+let dailyLinked = viewHash() === "#daily";
+
 function startDeal() {
   if (state.deal.length) graduate();
   state.deal = state.mode === "daily" ? dailyDeal() : drawDeal();
@@ -131,6 +137,7 @@ function switchMode(mode) {
   state.mode = mode;
   showDeal(unparkDeal(mode));
   saveGame();
+  syncHash();
   const modes = dom.stage.querySelector(".modes");
   window.scrollTo(0, Math.max(0, modes.getBoundingClientRect().top + window.scrollY - before));
   (fromSwitch ? modes.querySelector(":checked") : dom.stage.querySelector("h1")).focus({ preventScroll: true });
@@ -265,9 +272,10 @@ function autoSort() {
   onWhyChange();
 }
 
-// The first real shopper comes with a few cues. They go for good once the player moves on.
+// The first real shopper comes with a few cues. They go for good once the player moves on, but
+// not while the demo is still to come, since nothing is saved before it.
 function graduate() {
-  if (!state.firstShopper) return;
+  if (!state.firstShopper || state.demoDue) return;
   state.firstShopper = false;
   markOnboarded();
 }
@@ -572,6 +580,7 @@ async function copyResult(button) {
   field.rows = text.split("\n").length;
   // Rows hold only lines that do not wrap, so without field-sizing the height is set to fit.
   if (!CSS.supports("field-sizing", "content")) {
+    field.style.height = "";
     field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
   }
   field.focus();
@@ -711,10 +720,50 @@ function selectTab(tab) {
     other.tabIndex = selected ? 0 : -1;
     byId(other.getAttribute("aria-controls")).hidden = !selected;
   });
-  const hash = tab.id === "tab-model" ? "#model" : "#play";
-  if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+  syncHash();
   window.scrollTo(0, 0);
   if (!dom.play.hidden) refreshDaily();
+  offerDemo();
+}
+
+// The hash names what is on screen: The model, today's Daily 8 or Free play. Until the game has
+// loaded, Play keeps whichever mode the link asked for.
+function syncHash() {
+  let hash = "#play";
+  if (dom.play.hidden) hash = "#model";
+  else if (state.mode === "daily" || dailyLinked) hash = "#daily";
+  if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+}
+
+// A hash typed or followed after load moves to that view. Any other hash, such as the skip
+// link's, is left alone, and an open dialog keeps the game under it as it is.
+function followHash() {
+  const hash = viewHash();
+  if (!["#model", "#daily", "#play"].includes(hash)) return;
+  if (document.querySelector("dialog[open]")) {
+    syncHash();
+    return;
+  }
+  if (hash === "#model") {
+    selectTab(dom.tabs[1]);
+    return;
+  }
+  const mode = hash === "#daily" ? "daily" : "free";
+  if (!state.deal.length) {
+    dailyLinked = mode === "daily";
+    selectTab(dom.tabs[0]);
+    return;
+  }
+  // Play is shown before the switch so the switch can measure and focus, and a demo still to
+  // come waits until the board under it is the one asked for.
+  if (dom.play.hidden) {
+    const { demoDue } = state;
+    state.demoDue = false;
+    selectTab(dom.tabs[0]);
+    state.demoDue = demoDue;
+  }
+  switchMode(mode);
+  syncHash();
   offerDemo();
 }
 
@@ -741,7 +790,8 @@ function wireTabs() {
     target.scrollIntoView();
     (target.querySelector("summary") || target).focus({ preventScroll: true });
   });
-  selectTab(window.location.hash === "#model" ? dom.tabs[1] : dom.tabs[0]);
+  selectTab(viewHash() === "#model" ? dom.tabs[1] : dom.tabs[0]);
+  window.addEventListener("hashchange", followHash);
 }
 
 function onKeydown(event) {
@@ -813,10 +863,14 @@ async function load() {
   const saved = readProgress(state.rounds.length);
   state.order = saved ? saved.order : openingOrder();
   state.cursor = saved ? Math.min(saved.cursor, state.order.length) : 0;
-  // Nothing saved is restored until the demo has been seen, so a first visit opens on Free play.
+  // Nothing saved is restored until the demo has been seen, so a first visit opens on Free play,
+  // or on today's Daily 8 when the link asked for it.
   state.firstShopper = !hasSeenOnboarding();
-  state.mode = state.firstShopper ? "free" : readMode();
+  if (dailyLinked) state.mode = "daily";
+  else state.mode = state.firstShopper ? "free" : readMode();
+  dailyLinked = false;
   showDeal(state.firstShopper ? null : unparkDeal(state.mode));
+  syncHash();
   state.demoDue = state.firstShopper && canDemo();
   offerDemo();
 }

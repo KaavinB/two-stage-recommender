@@ -1026,10 +1026,13 @@ SHARE_RESULTS = """
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 @pytest.mark.parametrize(
-    ("date", "title"),
-    [("2026-12-20", "Next Week's Bag (Daily 2026-12-20)"), (None, "Next Week's Bag")],
+    ("date", "title", "link"),
+    [
+        ("2026-12-20", "Next Week's Bag (Daily 2026-12-20)", f"{SHARE_URL}#daily"),
+        (None, "Next Week's Bag", SHARE_URL),
+    ],
 )
-def test_copied_result_shows_each_pick_as_a_square_and_links_the_game(date, title):
+def test_copied_result_shows_each_pick_as_a_square_and_links_the_game(date, title, link):
     options = json.dumps({"date": date, "url": SHARE_URL})
 
     text = evaluate_site_module("js/share.js", f"m.resultText({SHARE_RESULTS}, {options})")
@@ -1040,9 +1043,21 @@ def test_copied_result_shows_each_pick_as_a_square_and_links_the_game(date, titl
             "You  ■■□■■□■■  6/8",
             "AI   ■□■■□■■□  5/8",
             "Best sellers   1/8",
-            SHARE_URL,
+            link,
         ]
     )
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@pytest.mark.parametrize(
+    ("date", "link"), [("2026-12-20", f"{SHARE_URL}#daily"), (None, SHARE_URL)]
+)
+def test_copied_result_link_replaces_any_hash_already_on_the_page_url(date, link):
+    options = json.dumps({"date": date, "url": f"{SHARE_URL}#play"})
+
+    text = evaluate_site_module("js/share.js", f"m.resultText({SHARE_RESULTS}, {options})")
+
+    assert text.splitlines()[-1] == link
 
 
 # Sentence case words, so no feature name such as "ci_buy_cnt" ever reaches the page.
